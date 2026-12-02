@@ -17,6 +17,7 @@ class Azure_AI_Connectors_Skill {
     const GROUP_LABELS = array(
         'site'     => 'Site',
         'content'  => 'Pages and posts',
+        'media'    => 'Media Library',
         'calendar' => 'Calendar',
         'store'    => 'Store',
         'catalog'  => 'Store setup',
@@ -61,12 +62,12 @@ class Azure_AI_Connectors_Skill {
         $md = array();
         $md[] = '---';
         $md[] = 'name: ' . self::slug();
-        $md[] = 'description: Work on ' . self::yaml_safe($site) . ' (' . $host . ') through its PTA Tools MCP server - pages and posts, calendar events, the store (products, orders, coupons, report exports) and site admin - acting as the signed-in user with that user\'s WordPress permissions.';
+        $md[] = 'description: Work on ' . self::yaml_safe($site) . ' (' . $host . ') through its PTA Tools MCP server - pages and posts, Media Library files, calendar events, the store (products, orders, coupons, report exports) and site admin - acting as the signed-in user with that user\'s WordPress permissions.';
         $md[] = '---';
         $md[] = '';
         $md[] = '# ' . $site . ' PTA Tools';
         $md[] = '';
-        $md[] = 'Use this when the user wants to read or change things on ' . $host . ': pages, posts, calendar events, store products, orders, coupons or order reports.';
+        $md[] = 'Use this when the user wants to read or change things on ' . $host . ': pages, posts, Media Library files, calendar events, store products, orders, coupons or order reports.';
         $md[] = '';
         $md[] = '## Server';
         $md[] = '';
@@ -83,8 +84,9 @@ class Azure_AI_Connectors_Skill {
         $md[] = '4. A site administrator chooses which groups of tools each role may use; `pta_whoami` lists the groups this account has. New pages, posts and products are always created as drafts: show the user, and publish only when they ask. A read-only connection only has read tools.';
         $md[] = '5. Order and customer data is personal. Only show it to the user who asked, and do not repeat download links anywhere else. Each link works once, within 15 minutes; export again if the user needs another copy.';
         $md[] = '6. Never ask the user for their password. If a call fails with an authorization error, ask them to reconnect.';
+        $md[] = '7. Upload files with `pta_upload_media`, sending either the file as base64 or a public https URL, never both. Only images, PDFs and common office documents within the site upload limit are accepted. Use the returned attachment id for product images or in page content, and give images alt text.';
         if (Azure_AI_Connectors_Brand_Guide::active()) {
-            $md[] = '7. ' . Azure_AI_Connectors_Brand_Guide::instruction();
+            $md[] = '8. ' . Azure_AI_Connectors_Brand_Guide::instruction();
         }
         $md[] = '';
         $md[] = '## Connect your assistant';

@@ -186,7 +186,7 @@ $t->equals(10, $whoami['brand_guide']['page_id'], 'pta_whoami names the brand gu
 $t->equals('pta_get_brand_guide', $whoami['brand_guide']['tool'], 'and the tool to read it');
 
 $skill = Azure_AI_Connectors_Skill::render(wp_get_current_user());
-$t->check(strpos($skill, '7. This site has a brand guide.') !== false, 'the skill file gains a brand guide rule');
+$t->check(strpos($skill, '8. This site has a brand guide.') !== false, 'the skill file gains a brand guide rule');
 
 // ─── What the tool returns ───────────────────────────────────────────
 

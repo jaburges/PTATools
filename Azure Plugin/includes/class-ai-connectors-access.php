@@ -31,11 +31,11 @@ class Azure_AI_Connectors_Access {
      * listed get nothing.
      */
     const DEFAULTS = array(
-        'azuread'      => array('content', 'content_create', 'reports'),
-        'shop_manager' => array('reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons'),
-        'finance'      => array('reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'),
-        'editor'       => array('content', 'content_create', 'content_trash'),
-        'author'       => array('content', 'content_create'),
+        'azuread'      => array('content', 'content_create', 'media', 'reports'),
+        'shop_manager' => array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons'),
+        'finance'      => array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'),
+        'editor'       => array('content', 'content_create', 'content_trash', 'media'),
+        'author'       => array('content', 'content_create', 'media'),
         'contributor'  => array('content', 'content_create'),
     );
 
@@ -45,6 +45,7 @@ class Azure_AI_Connectors_Access {
             'content'        => __('Pages and posts: read, edit, publish and unpublish', 'azure-plugin'),
             'content_create' => __('Pages and posts: create drafts', 'azure-plugin'),
             'content_trash'  => __('Pages and posts: move to the trash', 'azure-plugin'),
+            'media'          => __('Media Library: list and upload files', 'azure-plugin'),
             'reports'        => __('Order reports: read and export', 'azure-plugin'),
             'reports_edit'   => __('Order reports: create and edit', 'azure-plugin'),
             'products'       => __('Products: create drafts, edit, publish, variations', 'azure-plugin'),

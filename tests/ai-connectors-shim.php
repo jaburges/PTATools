@@ -38,6 +38,10 @@ class AI_Test {
     public static $current = 0;
     /** @var array<string,int> hook => times fired */
     public static $actions = array();
+    /** @var array<string,callable> hook => fn($value, ...$args) */
+    public static $filters = array();
+    /** @var callable|null fn($cap, WP_User $user, array $args): ?bool, for meta capabilities such as edit_post */
+    public static $meta_caps = null;
 
     public static function roles() {
         $editor = array(
@@ -114,6 +118,8 @@ class AI_Test {
         self::$users = array();
         self::$current = 0;
         self::$actions = array();
+        self::$filters = array();
+        self::$meta_caps = null;
         Azure_AI_Connectors_Settings::reset_cache();
         Azure_AI_Connectors_Registry::reset();
         self::fresh_db();
@@ -140,13 +146,19 @@ function user_can($user, $cap) {
     return $user && !empty($user->allcaps[$cap]);
 }
 function current_user_can($cap, ...$args) {
+    if ($args && AI_Test::$meta_caps) {
+        $mapped = call_user_func(AI_Test::$meta_caps, $cap, wp_get_current_user(), $args);
+        if ($mapped !== null) {
+            return (bool) $mapped;
+        }
+    }
     return user_can(wp_get_current_user(), $cap);
 }
 function do_action($hook, ...$args) {
     AI_Test::$actions[$hook] = (AI_Test::$actions[$hook] ?? 0) + 1;
 }
 function apply_filters($hook, $value, ...$args) {
-    return $value;
+    return isset(AI_Test::$filters[$hook]) ? call_user_func(AI_Test::$filters[$hook], $value, ...$args) : $value;
 }
 function sanitize_text_field($s) {
     return trim(preg_replace('/[\r\n\t ]+/', ' ', strip_tags((string) $s)));

@@ -5,6 +5,8 @@
  * Arguments are summarised, never stored whole: anything that looks like a
  * credential is dropped, long text is reduced to its length, and email
  * addresses are masked the same way the plugin's own logs mask them.
+ * Uploaded file data is reduced to its length and URLs lose their query
+ * string and fragment, where signed links carry their tokens.
  */
 
 if (!defined('ABSPATH')) {
@@ -20,7 +22,8 @@ class Azure_AI_Connectors_Audit {
     const STATUS_INVALID  = 'invalid';
 
     const SECRET_KEYS = '/pass|secret|token|api[_-]?key|authori[sz]ation|cookie|card|cvv|iban|ssn/i';
-    const TEXT_KEYS   = '/^(content|description|short_description|body|excerpt|html|note|message)$/i';
+    const TEXT_KEYS   = '/^(content|description|short_description|body|excerpt|html|note|message|file|data|base64)$/i';
+    const URL_KEYS    = '/(^|_)url$/i';
 
     public static function table() {
         return Azure_Database::get_table_name('ai_audit');
@@ -84,6 +87,9 @@ class Azure_AI_Connectors_Audit {
         if (is_string($value)) {
             if ($key !== '' && preg_match(self::TEXT_KEYS, (string) $key)) {
                 return '[' . mb_strlen($value) . ' chars]';
+            }
+            if ($key !== '' && preg_match(self::URL_KEYS, (string) $key)) {
+                $value = preg_replace('/[?#].*$/s', '', $value);
             }
             $value = self::mask($value);
             return mb_strlen($value) > 120 ? mb_substr($value, 0, 60) . '… [' . mb_strlen($value) . ' chars]' : $value;
