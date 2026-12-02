@@ -61,15 +61,16 @@ $catalog_edit = array('pta_create_category', 'pta_update_category', 'pta_create_
 $fields = array('pta_list_product_fields', 'pta_save_product_field_group', 'pta_save_product_field');
 $stripe = array('pta_stripe_balance', 'pta_stripe_list_payouts', 'pta_stripe_get_payout', 'pta_stripe_fees', 'pta_stripe_list_disputes');
 $orders_coupons = array('pta_list_orders', 'pta_get_order', 'pta_list_coupons', 'pta_create_coupon');
-$shop_tools_expected = sorted(array_merge($base, $reports_read, $reports_edit, $products, $catalog_read, $catalog_edit, $orders_coupons));
+$media = array('pta_list_media', 'pta_upload_media');
+$shop_tools_expected = sorted(array_merge($base, $media, $reports_read, $reports_edit, $products, $catalog_read, $catalog_edit, $orders_coupons));
 
 // ─── Default grid ────────────────────────────────────────────────────
 
 setup_site();
 $every = sorted(array_keys(Azure_AI_Connectors_Registry::all()));
-$t->equals(43, count($every), 'the tool set has 43 tools');
+$t->equals(45, count($every), 'the tool set has 45 tools');
 $t->check(!in_array('pta_set_module', $every, true), 'there is no tool for switching modules');
-foreach (array_merge($reports_read, $reports_edit, $products, $catalog_read, $catalog_edit, $fields, $stripe) as $name) {
+foreach (array_merge($reports_read, $reports_edit, $products, $catalog_read, $catalog_edit, $fields, $stripe, $media) as $name) {
     $t->check(in_array($name, $every, true), "{$name} is registered");
 }
 foreach (Azure_AI_Connectors_Registry::all() as $name => $tool) {
@@ -83,8 +84,8 @@ foreach (Azure_AI_Connectors_Registry::all() as $name => $tool) {
 $admin_tools = array_values(array_diff($every, array_merge(array('pta_get_brand_guide'), $fields, $stripe)));
 $t->equals($admin_tools, tools_for(1, $ALL), 'an administrator gets every tool that is switched on');
 
-$t->equals(sorted(array_merge($base, $content_edit, array('pta_create_content'), $reports_read)), tools_for(3, $ALL), 'an Azure AD user gets pages and posts (no trash) and read-only reports');
-$t->equals($shop_tools_expected, tools_for(2, $ALL), 'a shop manager gets reports, products, store setup, orders and coupons, and no page tools');
+$t->equals(sorted(array_merge($base, $content_edit, array('pta_create_content'), $media, $reports_read)), tools_for(3, $ALL), 'an Azure AD user gets pages and posts (no trash), the Media Library and read-only reports');
+$t->equals($shop_tools_expected, tools_for(2, $ALL), 'a shop manager gets the Media Library, reports, products, store setup, orders and coupons, and no page tools');
 $t->equals(
     sorted(array_merge($shop_tools_expected, $content_edit, array('pta_create_content'))),
     tools_for(8, $ALL),
@@ -111,9 +112,9 @@ $t->check(current_user_can('delete_posts') && current_user_can('edit_pages'), 't
 $shop_tools = tools_for(2, $ALL);
 $t->check(!in_array('pta_create_content', $shop_tools, true) && !in_array('pta_trash_content', $shop_tools, true), 'so the grid is what keeps page tools from shop managers');
 
-$t->equals(array('content', 'content_create', 'reports'), Azure_AI_Connectors_Access::groups_for(3), 'groups_for lists an Azure AD user\'s groups');
+$t->equals(array('content', 'content_create', 'media', 'reports'), Azure_AI_Connectors_Access::groups_for(3), 'groups_for lists an Azure AD user\'s groups');
 $t->equals(array_keys(Azure_AI_Connectors_Access::groups()), Azure_AI_Connectors_Access::groups_for(1), 'administrators get every group, including admin');
-$t->equals(array('content', 'content_create', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'), Azure_AI_Connectors_Access::groups_for(9), 'groups combine across roles');
+$t->equals(array('content', 'content_create', 'media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'), Azure_AI_Connectors_Access::groups_for(9), 'groups combine across roles');
 
 // ─── Changing the grid ───────────────────────────────────────────────
 
@@ -264,7 +265,7 @@ $t->check($res['result']['isError'] === true && strpos($res['result']['content']
 $res = call_tool(2, 'pta_create_content', array('title' => 'x'));
 $t->check($res['result']['isError'] === true && strpos($res['result']['content'][0]['text'], 'Your role is not allowed') !== false, 'a shop manager cannot create content');
 $shop_who = call_tool(2, 'pta_whoami', array())['result']['structuredContent'];
-$t->equals(array('reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons'), array_column($shop_who['access']['groups'], 'group'), 'whoami lists the shop manager\'s access groups');
+$t->equals(array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons'), array_column($shop_who['access']['groups'], 'group'), 'whoami lists the shop manager\'s access groups');
 $t->check(!isset($shop_who['restrictions']), 'whoami no longer reports the old Entra and shop manager rules');
 $res = call_tool(1, 'pta_nope', array());
 $t->equals(-32602, $res['error']['code'], 'an unknown tool is an invalid-params error');
@@ -274,7 +275,7 @@ $t->check($res['result']['isError'] === true && strpos($res['result']['content']
 $who = call_tool(3, 'pta_whoami', array());
 $data = $who['result']['structuredContent'];
 $t->equals(3, $data['user']['id'], 'whoami reports the connected account');
-$t->equals(array('content', 'content_create', 'reports'), array_column($data['access']['groups'], 'group'), 'whoami lists the Azure AD user\'s access groups');
+$t->equals(array('content', 'content_create', 'media', 'reports'), array_column($data['access']['groups'], 'group'), 'whoami lists the Azure AD user\'s access groups');
 $t->check($data['access']['groups'][0]['label'] !== '', 'with labels');
 $t->equals('https://example.test/wp-json/pta-tools/v1/mcp', $data['site']['mcp_url'], 'whoami gives the MCP URL');
 
