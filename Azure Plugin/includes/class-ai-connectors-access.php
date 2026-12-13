@@ -23,6 +23,8 @@ class Azure_AI_Connectors_Access {
 
     const ADMIN_ROLE = 'administrator';
 
+    const NEWSLETTER_CAP = 'pta_newsletter_edit';
+
     /** Group used for unlabelled destructive and admin tools. */
     const ADMIN_GROUP = 'admin';
 
@@ -37,7 +39,39 @@ class Azure_AI_Connectors_Access {
         'editor'       => array('content', 'content_create', 'content_trash', 'media'),
         'author'       => array('content', 'content_create', 'media'),
         'contributor'  => array('content', 'content_create'),
+        'communications' => array('newsletter'),
     );
+
+    public static function newsletter_enabled() {
+        return class_exists('Azure_Settings') && Azure_Settings::is_module_enabled('newsletter');
+    }
+
+    /**
+     * Communications roles are site-defined. Seed each when first present;
+     * never recreate a removed grant or override a stored false capability.
+     */
+    public static function seed_newsletter_capabilities() {
+        if (!self::newsletter_enabled() || !function_exists('get_role')) {
+            return;
+        }
+        $option = 'azure_ai_connectors_newsletter_roles_seeded';
+        $seeded = (array) get_option($option, array());
+        $pending = array_diff(array(self::ADMIN_ROLE, 'communications'), $seeded);
+        $added = array();
+        foreach ($pending as $slug) {
+            $role = get_role($slug);
+            if (!$role) {
+                continue;
+            }
+            if (!array_key_exists(self::NEWSLETTER_CAP, $role->capabilities)) {
+                $role->add_cap(self::NEWSLETTER_CAP);
+            }
+            $added[] = $slug;
+        }
+        if ($added) {
+            update_option($option, array_merge($seeded, $added), false);
+        }
+    }
 
     /** @return array<string,string> group => label, in display order */
     public static function groups() {
@@ -46,6 +80,7 @@ class Azure_AI_Connectors_Access {
             'content_create' => __('Pages and posts: create drafts', 'azure-plugin'),
             'content_trash'  => __('Pages and posts: move to the trash', 'azure-plugin'),
             'media'          => __('Media Library: list and upload files', 'azure-plugin'),
+            'newsletter'     => __('Newsletters: read and edit drafts (no sending or scheduling)', 'azure-plugin'),
             'reports'        => __('Order reports: read and export', 'azure-plugin'),
             'reports_edit'   => __('Order reports: create and edit', 'azure-plugin'),
             'products'       => __('Products: create drafts, edit, publish, variations', 'azure-plugin'),

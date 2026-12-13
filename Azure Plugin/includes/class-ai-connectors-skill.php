@@ -18,6 +18,7 @@ class Azure_AI_Connectors_Skill {
         'site'     => 'Site',
         'content'  => 'Pages and posts',
         'media'    => 'Media Library',
+        'newsletter' => 'Draft newsletters',
         'calendar' => 'Calendar',
         'store'    => 'Store',
         'catalog'  => 'Store setup',
@@ -53,6 +54,7 @@ class Azure_AI_Connectors_Skill {
         $host = (string) parse_url(home_url('/'), PHP_URL_HOST);
         $mcp = Azure_AI_Connectors_Module::mcp_url();
         $page = Azure_AI_Connectors_Module::user_page_url();
+        $newsletters = Azure_AI_Connectors_Access::newsletter_enabled() ? 'draft newsletters, ' : '';
 
         $available = array();
         if ($user && !empty($user->ID)) {
@@ -62,12 +64,12 @@ class Azure_AI_Connectors_Skill {
         $md = array();
         $md[] = '---';
         $md[] = 'name: ' . self::slug();
-        $md[] = 'description: Work on ' . self::yaml_safe($site) . ' (' . $host . ') through its PTA Tools MCP server - pages and posts, Media Library files, calendar events, the store (products, orders, coupons, report exports) and site admin - acting as the signed-in user with that user\'s WordPress permissions.';
+        $md[] = 'description: Work on ' . self::yaml_safe($site) . ' (' . $host . ') through its PTA Tools MCP server - pages and posts, Media Library files, ' . $newsletters . 'calendar events, the store (products, orders, coupons, report exports) and site admin - acting as the signed-in user with that user\'s WordPress permissions.';
         $md[] = '---';
         $md[] = '';
         $md[] = '# ' . $site . ' PTA Tools';
         $md[] = '';
-        $md[] = 'Use this when the user wants to read or change things on ' . $host . ': pages, posts, Media Library files, calendar events, store products, orders, coupons or order reports.';
+        $md[] = 'Use this when the user wants to read or change things on ' . $host . ': pages, posts, Media Library files, ' . $newsletters . 'calendar events, store products, orders, coupons or order reports.';
         $md[] = '';
         $md[] = '## Server';
         $md[] = '';
@@ -87,6 +89,10 @@ class Azure_AI_Connectors_Skill {
         $md[] = '7. Upload files with `pta_upload_media`, sending either the file as base64 or a public https URL, never both. Only images, PDFs and common office documents within the site upload limit are accepted. Use the returned attachment id for product images or in page content, and give images alt text.';
         if (Azure_AI_Connectors_Brand_Guide::active()) {
             $md[] = '8. ' . Azure_AI_Connectors_Brand_Guide::instruction();
+        }
+        if ($newsletters !== '') {
+            $md[] = '';
+            $md[] = Azure_AI_Connectors_MCP::NEWSLETTER_INSTRUCTIONS;
         }
         $md[] = '';
         $md[] = '## Connect your assistant';

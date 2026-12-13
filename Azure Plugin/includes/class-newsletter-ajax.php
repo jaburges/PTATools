@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-newsletter-draft-store.php';
+
 class Azure_Newsletter_Ajax {
     
     public function __construct() {
@@ -568,8 +570,7 @@ class Azure_Newsletter_Ajax {
             'from_name' => $from_name,
             'content_html' => $this->sanitize_email_html($_POST['newsletter_content_html'] ?? ''),
             'content_json' => wp_unslash($_POST['newsletter_content_json'] ?? ''),
-            'recipient_lists' => json_encode($recipient_lists),
-            'updated_at' => current_time('mysql')
+            'recipient_lists' => json_encode($recipient_lists)
         );
         
         // Handle scheduling
@@ -606,20 +607,9 @@ class Azure_Newsletter_Ajax {
             }
         }
         
-        // Generate archive token if not exists
-        if (empty($data['archive_token'])) {
-            $data['archive_token'] = wp_generate_password(32, false);
-        }
-        
-        if ($newsletter_id > 0) {
-            // Update existing
-            $wpdb->update($table, $data, array('id' => $newsletter_id));
-        } else {
-            // Create new
-            $data['created_by'] = get_current_user_id();
-            $data['created_at'] = current_time('mysql');
-            $wpdb->insert($table, $data);
-            $newsletter_id = $wpdb->insert_id;
+        $newsletter_id = Azure_Newsletter_Draft_Store::save_builder($newsletter_id, $data);
+        if (is_wp_error($newsletter_id)) {
+            wp_send_json_error($newsletter_id->get_error_message());
         }
         
         // Create WordPress page if requested
@@ -804,6 +794,7 @@ class Azure_Newsletter_Ajax {
         ));
         
         if ($result['success']) {
+            Azure_Newsletter_Draft_Store::record_test($newsletter_id);
             wp_send_json_success('Test email sent successfully');
         } else {
             wp_send_json_error($result['error']);
@@ -2287,32 +2278,7 @@ class Azure_Newsletter_Ajax {
      * Instead, we do minimal sanitization focused on security.
      */
     private function sanitize_email_html($html) {
-        if (empty($html)) {
-            return '';
-        }
-        
-        // Unslash the content (WordPress adds slashes)
-        $html = wp_unslash($html);
-        
-        $html = self::preg_replace_keep('/<\?php.*?\?>/is', '', $html);
-        $html = self::preg_replace_keep('/<\?=.*?\?>/is', '', $html);
-        $html = self::preg_replace_keep('/<\?.*?\?>/is', '', $html);
-
-        $html = self::preg_replace_keep('/<script\b[^>]*>.*?<\/script>/is', '', $html);
-
-        $html = self::preg_replace_keep('/\s+on\w+\s*=\s*["\'][^"\']*["\']/i', '', $html);
-        $html = self::preg_replace_keep('/\s+on\w+\s*=\s*[^\s>]*/i', '', $html);
-
-        $html = self::preg_replace_keep('/href\s*=\s*["\']?\s*javascript:[^"\'>\s]*/i', 'href="#"', $html);
-
-        if (!class_exists('Azure_Newsletter_Shortcodes') && file_exists(AZURE_PLUGIN_PATH . 'includes/class-newsletter-shortcodes.php')) {
-            require_once AZURE_PLUGIN_PATH . 'includes/class-newsletter-shortcodes.php';
-        }
-        if (is_string($html) && class_exists('Azure_Newsletter_Shortcodes')) {
-            $html = Azure_Newsletter_Shortcodes::clean_tokens_in_html($html);
-        }
-
-        return is_string($html) ? $html : '';
+        return Azure_Newsletter_Draft_Store::clean_email_html(wp_unslash($html));
     }
     
     /**
