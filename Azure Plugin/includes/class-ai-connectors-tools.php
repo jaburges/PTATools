@@ -264,6 +264,9 @@ class Azure_AI_Connectors_Tools {
         Azure_AI_Connectors_Catalog_Tools::register();
         Azure_AI_Connectors_Stripe_Tools::register();
         Azure_AI_Connectors_Media_Tools::register();
+        if (Azure_AI_Connectors_Access::newsletter_enabled()) {
+            Azure_AI_Connectors_Newsletter_Tools::register();
+        }
     }
 
     // ─── Shared helpers ──────────────────────────────────────────────

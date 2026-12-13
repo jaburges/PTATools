@@ -1571,7 +1571,7 @@
         } finally {
             syncingRowGaps = wasSyncing;
         }
-        applyColumnWidths(row, widths);
+        applyColumnWidths(findColumnCells(row), widths);
         constrainColumnImage(row);
         return true;
     }
@@ -1619,8 +1619,7 @@
         return widths;
     }
 
-    function applyColumnWidths(rowComp, widths) {
-        var cols = findColumnCells(rowComp);
+    function applyColumnWidths(cols, widths) {
         widths.forEach(function(pct, i) {
             if (!cols[i]) {
                 return;
@@ -1629,7 +1628,7 @@
             cols[i].addAttributes({ width: rounded + '%' });
             var style = cols[i].getStyle() || {};
             style.width = rounded + '%';
-            if (!style.padding && !style['padding-left'] && !style['padding-right']) {
+            if (cols[i].get('type') === 'nl-column' && !style.padding && !style['padding-left'] && !style['padding-right']) {
                 style.padding = '10px';
             }
             cols[i].setStyle(style);
@@ -1640,8 +1639,7 @@
      * After a column is removed, scale the rest back up to 100% keeping
      * their proportions.
      */
-    function rebalanceColumnWidths(rowComp) {
-        var cols = findColumnCells(rowComp);
+    function rebalanceColumnWidths(cols) {
         if (!cols.length) {
             return;
         }
@@ -1652,7 +1650,7 @@
         var total = widths.reduce(function(a, b) { return a + b; }, 0);
         var next = widths.map(function(w) { return Math.round(w * 100 / total); });
         next[next.length - 1] += 100 - next.reduce(function(a, b) { return a + b; }, 0);
-        applyColumnWidths(rowComp, next);
+        applyColumnWidths(cols, next);
     }
 
     function componentIsInColumn(component) {
@@ -2096,7 +2094,7 @@
             inputs[i].addEventListener('input', function() {
                 var idx = parseInt(this.getAttribute('data-col'), 10);
                 var next = redistributeColumnWidths(getColumnWidths(component), idx, parseFloat(this.value));
-                applyColumnWidths(component, next);
+                applyColumnWidths(findColumnCells(component), next);
                 renderColumnWidthSliders(container, component);
             });
         }
@@ -2825,6 +2823,18 @@
         return pick;
     }
 
+    // Saved layouts can have ordinary GrapesJS cells instead of nl-column.
+    // Only direct siblings count: a nested text block has its own one-cell row.
+    function columnCellsInRow(cell) {
+        if (componentTag(cell) !== 'td') {
+            return [];
+        }
+        var row = cell.parent && cell.parent();
+        return componentTag(row) === 'tr' ? wrapperChildList(row).filter(function(child) {
+            return componentTag(child) === 'td';
+        }) : [];
+    }
+
     function describeComponent(comp) {
         if (!comp || !comp.get) {
             return 'block';
@@ -2837,7 +2847,7 @@
         if (type === 'nl-columns') {
             return 'columns';
         }
-        if (type === 'nl-column') {
+        if (type === 'nl-column' || columnCellsInRow(comp).length > 1) {
             return 'column';
         }
         if (type === 'email-button') {
@@ -2884,10 +2894,6 @@
         if (type === 'nl-columns') {
             return selected;
         }
-        if (type === 'nl-column') {
-            var colRow = findAncestorColumns(selected);
-            return colRow && findColumnCells(colRow).length > 1 ? selected : colRow;
-        }
         if (isProtectedCanvas(selected)) {
             return null;
         }
@@ -2906,9 +2912,14 @@
             if (type === 'email-button') {
                 return p;
             }
+            if (columnCellsInRow(p).length > 1) {
+                return p;
+            }
             if (type === 'nl-column') {
-                p = p.parent && p.parent();
-                continue;
+                // Removing the final column also removes its empty layout table.
+                var colRow = findAncestorColumns(p);
+                var cells = colRow && getDirectTableCells(colRow);
+                return cells && cells.length === 1 && cells[0] === p ? colRow : p;
             }
             var removable = p.get('removable');
             var tag = String(p.get('tagName') || '').toLowerCase();
@@ -2974,11 +2985,11 @@
             lastClickOrigin = null;
         }
         var selected = editor && editor.getSelected && editor.getSelected();
-        var colRow = target.get && target.get('type') === 'nl-column' ? findAncestorColumns(target) : null;
+        var cells = columnCellsInRow(target);
         var parent = target.parent && target.parent();
         target.remove();
-        if (colRow) {
-            rebalanceColumnWidths(colRow);
+        if (cells.length > 1) {
+            rebalanceColumnWidths(cells.filter(function(cell) { return cell !== target; }));
         }
         pruneEmptyShells(parent);
         if (selected && selected !== target && containsDescendant(target, selected)) {
@@ -3674,7 +3685,7 @@
         }
         try {
             if (typeof editor.StyleManager.select === 'function') {
-                editor.StyleManager.select(comp);
+                editor.StyleManager.select(headingInBlock(comp) || comp);
             }
         } catch (e) { /* Style Manager optional */ }
     }
@@ -4117,6 +4128,9 @@
     }
 
     function findSettingsImage(component) {
+        if (columnCellsInRow(component).length > 1) {
+            return null;
+        }
         var p = component;
         while (p) {
             if (isImageComponent(p)) {
@@ -5195,8 +5209,7 @@
     /**
      * Heading / text blocks are tables. Clicking the block selects the
      * table; the words live on the inner h1/p. Prefer the inner text
-     * for RTE, but keep Styles on the wrapping cell so padding/font
-     * apply to the whole block.
+     * for RTE, even when Settings is on the wrapping cell.
      */
     function findTextEditTarget(component) {
         if (!component) {
@@ -5215,6 +5228,23 @@
     function isHeadingText(component) {
         var tag = String(component && component.get ? component.get('tagName') || '' : '').toLowerCase();
         return /^h[1-6]$/.test(tag);
+    }
+
+    // A Heading block has its own font size on the h1, not the surrounding
+    // table or cell. Let GrapesJS read and edit that same rule (including Undo).
+    function headingInBlock(component) {
+        var node = component;
+        while (/^(table|tbody|tr|td)$/.test(componentTag(node))) {
+            if (isProtectedCanvas(node) || node.get('type') === 'nl-column' || node.get('type') === 'nl-columns') {
+                return null;
+            }
+            var children = wrapperChildList(node);
+            if (children.length !== 1) {
+                return null;
+            }
+            node = children[0];
+        }
+        return isHeadingText(node) ? node : null;
     }
 
     function findAncestorColumnCell(component) {
@@ -5257,12 +5287,25 @@
     }
 
     /**
-     * The box Settings typography should style: a text-block cell,
+     * The box Settings typography should style: a heading, a text-block cell,
      * or the column cell when Outlook-pasted text sits directly in it.
      */
     function findTextStyleHost(component) {
         if (!component || isRowGap(component) || isSectionHint(component) || isSectionHandle(component) || findAncestorButton(component)) {
             return null;
+        }
+        var text = component;
+        while (isEditableTextComponent(text)) {
+            if (isHeadingText(text)) {
+                return text;
+            }
+            text = text.parent && text.parent();
+        }
+        // Inside a column the normal table lookup would climb past the
+        // heading block. Keep the block's own cell selected for its toolbar.
+        var heading = headingInBlock(component);
+        if (heading) {
+            return heading.parent();
         }
         var blockTd = findTextBlockStyleRoot(component);
         if (blockTd) {
@@ -5358,7 +5401,7 @@
     }
 
     function normalizeTextHost(host) {
-        if (!host || isProtectedTextHost(host)) {
+        if (!host || isHeadingText(host) || isProtectedTextHost(host)) {
             return;
         }
         var style = { 'font-family': NL_DEFAULT_FONT, 'font-size': NL_DEFAULT_SIZE };
@@ -5576,20 +5619,6 @@
 
             if (!ptaRedirectingSelection) {
                 lastClickOrigin = component;
-            }
-
-            if (component.get('type') === 'nl-column') {
-                if (blockHasTypographicText(component)) {
-                    lastTextStyleHost = component;
-                    rememberSettingsHost(component);
-                } else {
-                    var row = findAncestorColumns(component);
-                    if (row && row !== component) {
-                        rememberSettingsHost(row);
-                        selectSettingsHost(row);
-                        return;
-                    }
-                }
             }
 
             var button = findAncestorButton(component);

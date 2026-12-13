@@ -75,15 +75,19 @@ class Azure_AI_Connectors_Module {
 
         if (is_admin()) {
             self::load();
+            if (Azure_AI_Connectors_Access::newsletter_enabled()) {
+                Azure_Newsletter_Draft_Media::init();
+            }
             require_once __DIR__ . '/class-ai-connectors-admin.php';
             Azure_AI_Connectors_Admin::get_instance();
         }
     }
 
     public static function load() {
-        foreach (array('policy', 'access', 'registry', 'tokens', 'audit', 'mcp', 'oauth', 'tools', 'report-tools', 'store-tools', 'catalog-tools', 'stripe-tools', 'media-tools', 'skill', 'brand-guide') as $part) {
+        foreach (array('policy', 'access', 'registry', 'tokens', 'audit', 'mcp', 'oauth', 'tools', 'report-tools', 'store-tools', 'catalog-tools', 'stripe-tools', 'media-tools', 'newsletter-tools', 'skill', 'brand-guide') as $part) {
             require_once __DIR__ . '/class-ai-connectors-' . $part . '.php';
         }
+        Azure_AI_Connectors_Access::seed_newsletter_capabilities();
     }
 
     // ─── URLs ────────────────────────────────────────────────────────
@@ -337,7 +341,13 @@ class Azure_AI_Connectors_Module {
         if ($result === null) {
             return new WP_REST_Response(new Azure_AI_Connectors_Raw_Body(), 202);
         }
-        $response = new WP_REST_Response($result, 200);
+        // A batch carries each call's status in its own MCP result.
+        $tool_result = $result['result'] ?? null;
+        $status = is_array($tool_result) && !empty($tool_result['isError']) ? ($tool_result['structuredContent']['status'] ?? 200) : 200;
+        $response = new WP_REST_Response($result, in_array($status, array(403, 429), true) ? $status : 200);
+        if ($status === 429) {
+            $response->header('Retry-After', '60');
+        }
         $response->header('Cache-Control', 'no-store');
         return $response;
     }

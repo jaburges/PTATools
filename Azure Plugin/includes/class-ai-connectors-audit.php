@@ -37,6 +37,18 @@ class Azure_AI_Connectors_Audit {
         if (!isset($wpdb)) {
             return;
         }
+        $args = $entry['args'] ?? array();
+        if (strpos($entry['tool'] ?? '', 'nl_') === 0) {
+            // Store only identifiers, retaining the full order even beyond
+            // the generic summary's 20-item cutoff. Never include draft copy.
+            $summary = wp_json_encode(self::newsletter_ids($args));
+            if (in_array($entry['status'] ?? '', array(self::STATUS_INVALID, self::STATUS_ERROR), true)) {
+                // Validation and callback error messages can echo user input.
+                $entry['message'] = '';
+            }
+        } else {
+            $summary = self::summarize_args($args);
+        }
         $ip = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '';
         $wpdb->insert(self::table(), array(
             'created_at'   => gmdate('Y-m-d H:i:s'),
@@ -44,12 +56,34 @@ class Azure_AI_Connectors_Audit {
             'token_id'     => (int) ($entry['token_id'] ?? 0),
             'client_label' => mb_substr((string) ($entry['client_label'] ?? ''), 0, 190),
             'tool'         => mb_substr((string) ($entry['tool'] ?? ''), 0, 100),
-            'args_summary' => self::summarize_args($entry['args'] ?? array()),
+            'args_summary' => $summary,
             'status'       => mb_substr((string) ($entry['status'] ?? self::STATUS_OK), 0, 20),
             'message'      => mb_substr(self::mask((string) ($entry['message'] ?? '')), 0, 255),
             'duration_ms'  => (int) ($entry['duration_ms'] ?? 0),
             'ip_hash'      => $ip !== '' ? hash('sha256', $ip . (function_exists('wp_salt') ? wp_salt('nonce') : '')) : '',
         ));
+    }
+
+    /** Allowlist identifiers only; denied and invalid calls have unvalidated arguments. */
+    private static function newsletter_ids($args) {
+        $ids = array();
+        if (!is_array($args)) {
+            return $ids;
+        }
+        if (isset($args['id']) && is_numeric($args['id'])) {
+            $ids['id'] = (int) $args['id'];
+        }
+        // Match Azure_Newsletter_Draft_Project::identify(), not arbitrary strings.
+        $valid = static function ($id) {
+            return is_string($id) && preg_match('/^b_[0-9a-f]{20}$/D', $id);
+        };
+        if (isset($args['block_id']) && $valid($args['block_id'])) {
+            $ids['block_id'] = $args['block_id'];
+        }
+        if (isset($args['block_ids']) && is_array($args['block_ids'])) {
+            $ids['block_ids'] = array_values(array_filter(array_slice($args['block_ids'], 0, 500), $valid));
+        }
+        return $ids;
     }
 
     /**

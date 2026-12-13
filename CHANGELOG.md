@@ -2,10 +2,15 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
-## Unreleased — AI Connectors: Media Library upload and list tools
+## 3.147.217 — Newsletter draft editing, designer fixes and Media Library tools
+
+### Fixed
+
+- Newsletter designer: deleting a selected column keeps the other columns, and font size changes on a Heading block now apply to its heading.
 
 ### Added
 
+- Ten [newsletter MCP tools](docs/runbooks/newsletter-mcp.md) let authorized assistants edit and preview saved drafts. Edits check revisions and queue history, keep rollback snapshots and update both the designer project and email. No sending, scheduling, publishing, template changes or subscriber access.
 - **`pta_upload_media`** adds a file to the Media Library from base64 data or a public https URL, with an optional title, alt text, caption and a post, page or product to attach it to. Thumbnails and attachment metadata are generated as for a wp-admin upload, and it returns the attachment id, URL, mime type and size, ready for `pta_update_product` image ids or page content. It needs `upload_files`; attaching also needs permission to edit that item.
   - Only images (not SVG), PDFs and common office and text documents from WordPress's allowed types are accepted, even for administrators, and the file's content must match its extension. Files over the site's upload limit (`wp_max_upload_size`) are refused. Directory parts are stripped from the filename.
   - URL downloads are https only, use `wp_safe_remote_get` (no private, loopback or metadata addresses), time out after 20 seconds, stop reading at the upload limit and follow at most 3 redirects, each checked the same way.

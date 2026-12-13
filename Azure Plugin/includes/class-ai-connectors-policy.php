@@ -336,6 +336,12 @@ class Azure_AI_Connectors_Policy {
         if (!$user || empty($user->ID)) {
             return new WP_Error('pta_ai_not_signed_in', 'No signed-in user.');
         }
+        // This capability is mandatory even for reads and administrators.
+        // Check it before the grid so a missing role grant can't mask the 403.
+        $newsletter = strpos($tool['name'] ?? '', 'nl_') === 0;
+        if ($newsletter && !current_user_can(Azure_AI_Connectors_Access::NEWSLETTER_CAP)) {
+            return new WP_Error('pta_ai_forbidden', 'Newsletter tools require pta_newsletter_edit.', array('status' => 403));
+        }
         if (isset($tool['available']) && is_callable($tool['available']) && !call_user_func($tool['available'])) {
             return new WP_Error('pta_ai_unavailable', 'This tool is not available on this site right now.');
         }
@@ -343,11 +349,12 @@ class Azure_AI_Connectors_Policy {
         if (!Azure_AI_Connectors_Access::allows($user, $tool)) {
             return new WP_Error(
                 'pta_ai_role_access',
-                'Your role is not allowed to use this tool through AI Connectors. A site administrator chooses what each role can do under PTA Tools > System > AI Connectors > Settings.'
+                'Your role is not allowed to use this tool through AI Connectors. A site administrator chooses what each role can do under PTA Tools > System > AI Connectors > Settings.',
+                $newsletter ? array('status' => 403) : ''
             );
         }
         if (!self::has_permission($tool)) {
-            return new WP_Error('pta_ai_forbidden', 'Your WordPress account does not have permission to use this tool.');
+            return new WP_Error('pta_ai_forbidden', 'Your WordPress account does not have permission to use this tool.', $newsletter ? array('status' => 403) : '');
         }
         if (!self::scope_allows($kind, $scopes)) {
             return new WP_Error('pta_ai_insufficient_scope', 'This connection is read-only. Reconnect and allow changes to use this tool.');
