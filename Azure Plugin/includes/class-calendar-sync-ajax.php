@@ -434,7 +434,13 @@ class Azure_Calendar_Sync_Ajax {
                 'calendar_results'     => $results['calendar_results']     ?? array(),
             ));
         } else {
-            wp_send_json_error($results['message'] ?? 'Sync failed');
+            wp_send_json_error(sprintf(
+                '%s (Synced %d event(s), removed %d, %d error(s) in total.)',
+                $results['message'] ?? 'Sync failed',
+                (int) ($results['total_events_synced'] ?? 0),
+                (int) ($results['total_events_deleted'] ?? 0),
+                (int) ($results['total_errors'] ?? 0)
+            ));
         }
     }
 
@@ -482,6 +488,7 @@ class Azure_Calendar_Sync_Ajax {
                     'events_synced'  => $results['total_events_synced']  ?? 0,
                     'events_deleted' => $results['total_events_deleted'] ?? 0,
                     'errors'         => $results['total_errors']         ?? 0,
+                    'message'        => $results['message']              ?? '',
                 ),
                 ($results['success'] ?? false) ? 'success' : 'error'
             );
