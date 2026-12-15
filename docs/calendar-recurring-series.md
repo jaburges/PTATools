@@ -58,6 +58,25 @@ Why this split: series-level details are what the plugin form edits, so letting 
 
 The pull sync only reads. It never writes to Outlook or to the plugin's series fields. A pull fetch that hits the 500-event `calendarView` cap is not used for conflict detection, because it may be truncated.
 
+## Who can manage series
+
+| Who | Series tab (create, edit, delete, preview, check access) | Series MCP tools | Connect / Disconnect, sign-in mode, Allow MCP control |
+|---|---|---|---|
+| Administrator (`manage_options`) | Yes (Calendar → Series) | Yes | Yes |
+| **Event Manager** (`pta_event_manager`, capability `pta_manage_calendar_series`) | Yes (its own **Calendar Series** menu, since PTA Tools needs `access_pta_tools`) | When the role is ticked in the AI Connectors grid | No |
+| Anyone else | No | No | No |
+
+- The role is created on upgrade and activation without touching an existing role or re-adding a capability an admin removed.
+- Deleting the plugin (`uninstall.php`) removes the role and capability, turns its members into subscribers (never role-less), and deletes the stored series tokens, their encryption key and the MCP switches. Module tables are kept.
+
+**One shared credential.** Every series write goes through the single Microsoft sign-in an administrator connected on the Series tab (or the app-only token in app mode). That covers the Series tab, Event Managers and AI assistants alike. Nobody else needs their own Exchange delegate access or their own Connect, and nobody else can see or use the tokens.
+
+> The pull **sync** still uses the Calendar Config sign-in (`calendar_embed_user_email`), which is separate from the Series sign-in. Both can be Jamie. Moving sync onto the Series sign-in is a possible follow-up once #88 (which reworks the sync fetch) has landed.
+
+## AI assistants (MCP)
+
+The `cal_*` tools let assistants list, preview, create, change and delete series on any mapped calendar. Writes only work on calendars whose **Allow MCP control** switch is on (Calendar → Sync, admin-only, off by default). `cal_preview_series` returns the dates, suggested exclusions (holidays) and overlaps without writing, so an assistant can propose excluded dates for the admin to confirm. See [runbooks/calendar-series-mcp.md](runbooks/calendar-series-mcp.md).
+
 ## Microsoft Graph sign-in and permissions
 
 Series writes support two sign-in modes, chosen under **Calendar → Series → Sign-in mode**. The default is **delegated**.
@@ -143,6 +162,7 @@ App-only needs the tenant ID (not `common`). Its Check access lists the token's 
 php tests/test-calendar-series.php              # create, edit, exclude, re-include, sync without duplicates, sheets, conflicts, delete
 php tests/test-calendar-series-auth.php         # PKCE connect, encrypted token store, refresh, revocation, disconnect, mode selection, delegated access check
 php tests/test-calendar-series-permissions.php  # app-only mode: missing permission, token failures, roles; admin-only gates
+php tests/test-calendar-series-mcp.php          # MCP tools, MCP control switch, Event Manager, confirm paths, preview, several calendars
 tests/run-all.sh
 ```
 

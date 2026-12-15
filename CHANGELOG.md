@@ -2,6 +2,29 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
+## Unreleased — Calendar series in AI Connectors and the Event Manager role
+
+Stacked on 3.147.218 (series) and 3.147.219 (volunteer MCP). The release that ships these needs one version bump: #88 and #90 both claim 3.147.218, and #89 claims 3.147.219.
+
+### Added
+
+- Seven [calendar series MCP tools](docs/runbooks/calendar-series-mcp.md) for every mapped calendar:
+  - **`cal_list_calendars`**, **`cal_list_series`** and **`cal_get_series`**.
+  - **`cal_preview_series`**, a dry run that never writes. It returns the generated dates, excluded dates, US federal holidays still in the series as suggested exclusions, overlapping events on the same calendar, and for an edit the dates and sign-ups it would remove and any Outlook single-date changes it would discard.
+  - **`cal_create_series`**, which can create a volunteer sheet for every date or link an existing one through the `vol_*` tools.
+  - **`cal_update_series`**, which returns a preview and changes nothing unless `confirm=true` when sign-ups or Outlook changes would be lost.
+  - **`cal_delete_series`**, which is destructive and previews the losses without `confirm=true`.
+- **Allow MCP control** per mapped calendar on Calendar → Sync. It's administrators only and off by default. With it off, the tools can read and preview that calendar but not create, change or delete series there. The Series tab isn't affected.
+- **Event Manager** role (`pta_event_manager`, capability `pta_manage_calendar_series`): the Series screen (its own **Calendar Series** menu) and the series tools without full admin. Connect/Disconnect, sign-in mode and MCP control stay with administrators.
+  - AI Connectors role grid rows **Calendar series: list, read and preview** and **Calendar series: create, change and delete** are unticked for every role by default. Event Managers can connect an assistant but get no tools until ticked.
+- **Preview dates** on the Series tab shows the generated dates, excluded dates, holiday suggestions and overlaps before saving.
+- `uninstall.php` removes the Event Manager role (its members become subscribers), the stored series tokens, their key and the MCP switches.
+
+### Changed
+
+- All series writes, from the Series tab, Event Managers or AI tools, go through the one shared Microsoft sign-in. No tool returns token material.
+- MCP tools can now attach a preview to a "confirm=true needed" answer. The `cal_` tools join `nl_` and `vol_` as a private family, so the audit log keeps only identifiers and field names.
+
 ## 3.147.219 — Volunteer sign-ups in AI Connectors
 
 ### Added
