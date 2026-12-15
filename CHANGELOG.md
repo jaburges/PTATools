@@ -2,6 +2,32 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
+## 3.147.219 — Volunteer sign-ups in AI Connectors
+
+### Added
+
+- Eight [volunteer MCP tools](docs/runbooks/volunteer-mcp.md) give assistants the Volunteer Sign up module, so nobody has to read wp-admin pages to see who signed up:
+  - **`vol_list_sheets`** lists sheets (upcoming by default, or past or all, with a date range, title or location search, status and paging) with their linked event or series, dates, slot count and fill counts.
+  - **`vol_get_sheet`** returns one sheet with every slot and its fill count, and the volunteers on each slot for accounts allowed to see them.
+  - **`vol_export_signups`** returns the same rows as the wp-admin **Download sign-ups (CSV)** button, structured or as CSV text.
+  - **`vol_create_sheet`**, **`vol_update_sheet`** and **`vol_link_sheet`** create and edit sheets and their slots, and link a sheet to a calendar event or make it the template for an event's recurring series. Updates never delete slots or signups; editing a series template updates the shared fields on every date.
+  - **`vol_unlink_sheet`** and **`vol_remove_slot`** are destructive: administrators only, and only with `confirm: true`.
+- Four rows in **AI Connectors → Settings → What each role can do**:
+
+  | Group | Tools | Also needs | Default roles |
+  |---|---|---|---|
+  | Volunteer sign-ups: sheets, slots and fill counts | `vol_list_sheets`, `vol_get_sheet` (counts only) | `edit_posts` or `access_pta_tools` | Azure AD User, Editor |
+  | Volunteer sign-ups: names and emails, and exports | names and emails in `vol_get_sheet`, `vol_export_signups` | `access_pta_tools` | Azure AD User |
+  | Volunteer sign-ups: edit sheets and link them to events | `vol_update_sheet`, `vol_link_sheet` | `access_pta_tools` | Azure AD User |
+  | Volunteer sign-ups: create sheets | `vol_create_sheet` | `access_pta_tools` | none |
+
+  `access_pta_tools` is the capability the Volunteer Sign up admin page needs, so a grid tick never shows volunteers' names or emails to anyone who couldn't see them in wp-admin. Sites that have already saved the grid need to tick the new rows for the roles that should have them.
+- The skill file has a Volunteer sign-ups section, and the server instructions tell assistants to keep volunteer names and emails to the user who asked.
+
+### Changed
+
+- The AI Connectors audit log stores only ids, filter values and the names of changed fields for volunteer tools, never titles, search text, names or emails. Volunteer tools' exception details stay out of the site log, as newsletter tools' do, and their writes share the per-user write limit.
+
 ## 3.147.218 — Recurring series written from WordPress
 
 ### Added

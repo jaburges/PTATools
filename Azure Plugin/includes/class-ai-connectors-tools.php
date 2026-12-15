@@ -267,6 +267,9 @@ class Azure_AI_Connectors_Tools {
         if (Azure_AI_Connectors_Access::newsletter_enabled()) {
             Azure_AI_Connectors_Newsletter_Tools::register();
         }
+        if (Azure_AI_Connectors_Access::volunteer_enabled()) {
+            Azure_AI_Connectors_Volunteer_Tools::register();
+        }
     }
 
     // ─── Shared helpers ──────────────────────────────────────────────

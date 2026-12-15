@@ -107,6 +107,14 @@ class Sqlite_WPDB {
         return $this->query("UPDATE {$table} SET " . implode(', ', $set) . ' WHERE ' . implode(' AND ', $cond));
     }
 
+    public function delete($table, array $where) {
+        $cond = array();
+        foreach ($where as $k => $v) {
+            $cond[] = $k . ' = ' . $this->literal($v);
+        }
+        return $this->query("DELETE FROM {$table} WHERE " . implode(' AND ', $cond));
+    }
+
     private function literal($v) {
         if ($v === null) {
             return 'NULL';

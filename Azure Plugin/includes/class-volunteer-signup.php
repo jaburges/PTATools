@@ -2844,6 +2844,27 @@ class Azure_Volunteer_Signup {
     }
 
     /**
+     * Every signup on these activities, oldest first.
+     *
+     * @param object[] $activities
+     * @return object[]
+     */
+    public static function signups_for_activities($activities) {
+        global $wpdb;
+        $signups_t = Azure_Database::get_table_name('volunteer_signups');
+        $ids = array();
+        foreach ((array) $activities as $activity) {
+            if (is_object($activity) && (int) ($activity->id ?? 0) > 0) {
+                $ids[] = (int) $activity->id;
+            }
+        }
+        if (!$signups_t || !$ids || !isset($wpdb)) {
+            return array();
+        }
+        return (array) $wpdb->get_results("SELECT * FROM {$signups_t} WHERE activity_id IN (" . implode(',', $ids) . ") ORDER BY signed_up_at ASC, id ASC");
+    }
+
+    /**
      * A leading =, +, - or @ makes spreadsheets run the cell as a formula.
      */
     public static function csv_cell($value) {
@@ -2861,14 +2882,8 @@ class Azure_Volunteer_Signup {
         if (!$sheet) {
             wp_die(esc_html__('Sheet not found.', 'azure-plugin'), 404);
         }
-        global $wpdb;
         $activities = self::get_activities($sheet_id);
-        $signups = array();
-        $signups_t = Azure_Database::get_table_name('volunteer_signups');
-        $ids = array_map('intval', wp_list_pluck($activities, 'id'));
-        if ($signups_t && $ids) {
-            $signups = $wpdb->get_results("SELECT * FROM {$signups_t} WHERE activity_id IN (" . implode(',', $ids) . ") ORDER BY signed_up_at ASC, id ASC");
-        }
+        $signups = self::signups_for_activities($activities);
         $name = sanitize_title($sheet->title) ?: 'signups';
         nocache_headers();
         header('Content-Type: text/csv; charset=utf-8');
