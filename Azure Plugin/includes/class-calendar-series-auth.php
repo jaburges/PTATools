@@ -17,7 +17,7 @@
  * tokens and flags the connection for Reconnect.
  *
  * @package AzurePlugin
- * @since   3.147.218
+ * @since   3.147.220
  */
 
 if (!defined('ABSPATH')) {

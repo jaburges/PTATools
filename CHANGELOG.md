@@ -4,7 +4,7 @@ Release notes for PTA Tools, newest first. Earlier versions are on the [wiki cha
 
 ## Unreleased — Calendar series in AI Connectors and the Event Manager role
 
-Stacked on 3.147.218 (series) and 3.147.219 (volunteer MCP). The release that ships these needs one version bump: #88 and #90 both claim 3.147.218, and #89 claims 3.147.219.
+Builds on 3.147.220 (series) and 3.147.219 (volunteer MCP). The release that ships this needs a version bump (next free: 3.147.221).
 
 ### Added
 
@@ -25,33 +25,7 @@ Stacked on 3.147.218 (series) and 3.147.219 (volunteer MCP). The release that sh
 - All series writes, from the Series tab, Event Managers or AI tools, go through the one shared Microsoft sign-in. No tool returns token material.
 - MCP tools can now attach a preview to a "confirm=true needed" answer. The `cal_` tools join `nl_` and `vol_` as a private family, so the audit log keeps only identifiers and field names.
 
-## 3.147.219 — Volunteer sign-ups in AI Connectors
-
-### Added
-
-- Eight [volunteer MCP tools](docs/runbooks/volunteer-mcp.md) give assistants the Volunteer Sign up module, so nobody has to read wp-admin pages to see who signed up:
-  - **`vol_list_sheets`** lists sheets (upcoming by default, or past or all, with a date range, title or location search, status and paging) with their linked event or series, dates, slot count and fill counts.
-  - **`vol_get_sheet`** returns one sheet with every slot and its fill count, and the volunteers on each slot for accounts allowed to see them.
-  - **`vol_export_signups`** returns the same rows as the wp-admin **Download sign-ups (CSV)** button, structured or as CSV text.
-  - **`vol_create_sheet`**, **`vol_update_sheet`** and **`vol_link_sheet`** create and edit sheets and their slots, and link a sheet to a calendar event or make it the template for an event's recurring series. Updates never delete slots or signups; editing a series template updates the shared fields on every date.
-  - **`vol_unlink_sheet`** and **`vol_remove_slot`** are destructive: administrators only, and only with `confirm: true`.
-- Four rows in **AI Connectors → Settings → What each role can do**:
-
-  | Group | Tools | Also needs | Default roles |
-  |---|---|---|---|
-  | Volunteer sign-ups: sheets, slots and fill counts | `vol_list_sheets`, `vol_get_sheet` (counts only) | `edit_posts` or `access_pta_tools` | Azure AD User, Editor |
-  | Volunteer sign-ups: names and emails, and exports | names and emails in `vol_get_sheet`, `vol_export_signups` | `access_pta_tools` | Azure AD User |
-  | Volunteer sign-ups: edit sheets and link them to events | `vol_update_sheet`, `vol_link_sheet` | `access_pta_tools` | Azure AD User |
-  | Volunteer sign-ups: create sheets | `vol_create_sheet` | `access_pta_tools` | none |
-
-  `access_pta_tools` is the capability the Volunteer Sign up admin page needs, so a grid tick never shows volunteers' names or emails to anyone who couldn't see them in wp-admin. Sites that have already saved the grid need to tick the new rows for the roles that should have them.
-- The skill file has a Volunteer sign-ups section, and the server instructions tell assistants to keep volunteer names and emails to the user who asked.
-
-### Changed
-
-- The AI Connectors audit log stores only ids, filter values and the names of changed fields for volunteer tools, never titles, search text, names or emails. Volunteer tools' exception details stay out of the site log, as newsletter tools' do, and their writes share the per-user write limit.
-
-## 3.147.218 — Recurring series written from WordPress
+## 3.147.220 — Recurring series written from WordPress
 
 ### Added
 
@@ -70,6 +44,50 @@ Stacked on 3.147.218 (series) and 3.147.219 (volunteer MCP). The release that sh
 ### Fixed
 
 - When Outlook gives the dates of a recurring series new IDs (for example after its time changes), Calendar Sync now keeps the same events instead of creating new ones and trashing the old. Volunteer sign-up sheets and sign-ups on those dates are no longer deleted. Matching falls back from the Outlook ID to the `iCalUId`, then to the series master and original date.
+
+- Calendar series updates stop on malformed or incomplete Outlook responses. Failed occurrence writes block cleanup. A change of Outlook ID no longer bypasses manual trash or detaches sign-ups from a returning sync-trashed occurrence.
+
+## 3.147.219 — Volunteer sign-ups in AI Connectors
+
+### Added
+
+- Eight [volunteer MCP tools](docs/runbooks/volunteer-mcp.md) give assistants the Volunteer Sign up module, so nobody has to read wp-admin pages to see who signed up:
+  - **`vol_list_sheets`** lists sheets (upcoming by default, or past or all, with a date range, title or location search, status and paging) with their linked event or series, dates, slot count and fill counts.
+  - **`vol_get_sheet`** returns one sheet with every slot and its fill count, and the volunteers on each slot for accounts allowed to see them.
+  - **`vol_export_signups`** returns the same rows as the wp-admin **Download sign-ups (CSV)** button, structured or as CSV text.
+  - **`vol_create_sheet`**, **`vol_update_sheet`** and **`vol_link_sheet`** create and edit sheets and their slots, and link a sheet to a calendar event or make it the template for an event's recurring series. Updates never delete slots or signups; editing a series template updates the shared fields on every date.
+  - **`vol_unlink_sheet`** and **`vol_remove_slot`** are destructive: administrators only, and only with `confirm: true`.
+- Four rows in **AI Connectors → Settings → What each role can do**:
+
+  | Group | Tools | Also needs | Default roles |
+  |---|---|---|---|
+  | Volunteer sign-ups: sheets, slots and fill counts | `vol_list_sheets`, `vol_get_sheet` (counts only) | `edit_posts` or `access_pta_tools` | Azure AD User, Editor |
+  | Volunteer sign-ups: names and emails, and exports | names and emails in `vol_get_sheet`, `vol_export_signups` | `access_pta_tools` | none |
+  | Volunteer sign-ups: edit sheets and link them to events | `vol_update_sheet`, `vol_link_sheet` | `access_pta_tools` | none |
+  | Volunteer sign-ups: create sheets | `vol_create_sheet` | `access_pta_tools` | none |
+
+  Azure AD users and editors get only sheet information and counts by default. Administrators can opt roles into personal details and exports, edits, and creation separately. Each requires `access_pta_tools`, the Volunteer Sign up admin page capability. Previously saved grid rows are preserved.
+- Volunteer MCP writes require InnoDB and commit a whole tool call together. A failed slot insert, series copy or deletion rolls back the call and returns a tool error. Front-end signups recheck availability after concurrent edits.
+- The skill file has a Volunteer sign-ups section, and the server instructions tell assistants to keep volunteer names and emails to the user who asked.
+
+### Changed
+
+- The AI Connectors audit log stores only ids, filter values and the names of changed fields for volunteer tools, never titles, search text, names or emails. Volunteer tools' exception details stay out of the site log, as newsletter tools' do, and their writes share the per-user write limit.
+
+## 3.147.218 — Calendar sync no longer trashes events when Outlook can't be read
+
+### Fixed
+
+- **A failed Outlook fetch no longer empties the calendar** ([#87](https://github.com/jaburges/PTATools/issues/87)). When Microsoft Graph timed out, calendar sync treated the result as an empty calendar. It trashed every synced event, permanently deleted their volunteer sign-up sheets and still reported 0 errors. Now every failure is recorded: transport errors such as cURL timeouts, error statuses, unreadable responses and a page failing partway through. On a failure the sync skips that calendar. Nothing is trashed, the sign-up sheet cleanup doesn't run, and the run counts as an error. The sync history, the **Sync now** message and the AI Connectors sync tool all name the calendar and the reason.
+- Calendar sync reads every page of a large calendar (`@odata.nextLink`), up to 2,000 events. If Graph has more than one sync reads, the calendar is skipped without changes.
+- An event that failed to save during a sync was trashed as if Outlook had deleted it. It is now kept.
+- Trashed events that come back in Outlook are restored. When an event the sync trashed is listed again, its post is restored and updated instead of being left in the trash. Events an admin trashed by hand still stay in the trash.
+
+### Changed
+
+- **Safety cap on deletions.** One sync won't trash more than 25 events, or more than 50% of a calendar's synced events (prunes of 3 or fewer are exempt from the percentage rule). A larger prune is skipped and reported as an error, with what it would have removed. Change the limits with the `calendar_sync_prune_max_count` and `calendar_sync_prune_max_percent` settings or the `azure_calendar_sync_prune_limits` filter.
+- **Volunteer sign-up sheets go to the trash with their event instead of being deleted.** Their activities and sign-ups are kept, and restoring the event, by hand or because it came back in Outlook, brings the sheets back with the status they had. Sheets are only deleted when the event is permanently deleted. Restoring an event no longer reopens sheets an organizer had closed.
+- The Graph calendar fetch waits up to 45 seconds instead of 30, and retries once after a transport error, HTTP 429 or 5xx, or an unreadable response.
 
 ## 3.147.217 — Newsletter draft editing, designer fixes and Media Library tools
 

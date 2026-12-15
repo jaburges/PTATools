@@ -25,9 +25,54 @@ function vol_day($days) {
     return gmdate('Y-m-d', strtotime(current_time('Y-m-d') . ' ' . ($days >= 0 ? '+' : '') . $days . ' days'));
 }
 
+/** Keep the MySQL lock trace, but exercise actual commits and rollbacks in SQLite. */
+class Volunteer_MCP_DB extends Sqlite_WPDB {
+    public $engines = 3;
+    public $trace = array();
+    public $fail_sql = '';
+    public $fail_nth = 1;
+    public $fail_result = false;
+
+    private function fails($sql) {
+        $this->trace[] = $sql;
+        $this->last_error = '';
+        if ($this->fail_sql !== '' && strpos($sql, $this->fail_sql) !== false && --$this->fail_nth === 0) {
+            if ($this->fail_result === false) {
+                $this->last_error = 'Injected failure for ada.lovelace@example.test';
+            }
+            return true;
+        }
+        return false;
+    }
+
+    public function get_var($sql) {
+        if ($this->fails($sql)) {
+            return null;
+        }
+        return strpos($sql, 'information_schema.TABLES') !== false ? $this->engines : parent::get_var($sql);
+    }
+
+    public function get_results($sql, $output = 'OBJECT') {
+        if ($this->fails($sql)) {
+            return array();
+        }
+        return parent::get_results(preg_replace('/ FOR UPDATE$/', '', $sql), $output);
+    }
+
+    public function query($sql) {
+        if ($this->fails($sql)) {
+            return $this->fail_result;
+        }
+        if ($sql === 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ') {
+            return 0;
+        }
+        return parent::query($sql === 'START TRANSACTION' ? 'BEGIN' : $sql);
+    }
+}
+
 /** Fresh site: users 1-5 staff, 20-22 volunteers, sheets 10-14. */
 function volunteer_fixture() {
-    AI_Test::reset();
+    AI_Test::reset(new Volunteer_MCP_DB());
     WP_Shim::$settings = array('enable_ai_connectors' => true, 'enable_volunteer' => true);
     $db = $GLOBALS['wpdb'];
     $db->exec("CREATE TABLE wp_azure_volunteer_sheets (

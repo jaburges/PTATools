@@ -63,7 +63,9 @@ $c = Azure_Token_Crypto::encrypt('refresh-token-value', 'ctx-a');
 $t->check(is_string($c) && strpos($c, 'refresh-token-value') === false, 'ciphertext does not contain the token');
 $t->equals('refresh-token-value', Azure_Token_Crypto::decrypt($c, 'ctx-a'), 'decrypts with the same context');
 $t->equals(false, Azure_Token_Crypto::decrypt($c, 'ctx-b'), 'another context cannot decrypt it');
-$tampered = substr($c, 0, -2) . (substr($c, -2, 1) === 'A' ? 'B' : 'A') . substr($c, -1);
+// The last Base64 character can contain unused padding bits. Change a full sextet.
+$tampered = $c;
+$tampered[-4] = $c[-4] === 'A' ? 'B' : 'A';
 $t->equals(false, Azure_Token_Crypto::decrypt($tampered, 'ctx-a'), 'tampered ciphertext is rejected');
 $t->equals('option', Azure_Token_Crypto::key_source(), 'without PTA_TOOLS_TOKEN_KEY the key lives in its own option');
 $t->check(strlen((string) get_option(Azure_Token_Crypto::KEY_OPTION)) >= 64, 'a random key is generated once');

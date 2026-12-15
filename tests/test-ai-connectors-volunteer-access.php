@@ -61,11 +61,9 @@ $entra = vol_token(2);
 $editor = vol_token(3);
 $shop = vol_token(4);
 $t->equals($all, vol_listed($admin), 'administrators get every volunteer tool');
-$t->equals(array('vol_export_signups', 'vol_get_sheet', 'vol_link_sheet', 'vol_list_sheets', 'vol_update_sheet'), vol_listed($entra),
-    'Azure AD users get reads, exports and updates, nothing destructive and no create by default');
+$t->equals(array('vol_get_sheet', 'vol_list_sheets'), vol_listed($entra), 'Azure AD users get sheet info only by default');
 $t->equals(array('vol_get_sheet', 'vol_list_sheets'), vol_listed($editor), 'editors get sheet info only');
 $t->equals(array(), vol_listed($shop), 'roles without a volunteer grant get no volunteer tools');
-$t->equals(array('vol_export_signups', 'vol_get_sheet', 'vol_list_sheets'), vol_listed(vol_token(2, array('pta:read'))), 'read-only connections never list writes');
 
 // ─── Personal details ───────────────────────────────────────────────
 $detail = function ($token, $id = 10) {
@@ -78,8 +76,18 @@ $t->check(strpos($text, 'Lovelace') === false && strpos($text, '@example.test') 
 $t->equals(array(2, 1), array_column($hidden['structuredContent']['slots'], 'signups_count'), 'editors still get signup counts per slot');
 $t->equals(4, $hidden['structuredContent']['spots_filled'], 'and fill totals');
 $t->check(!isset($hidden['structuredContent']['slots'][0]['signups']), 'no signups array at all when hidden');
+$hidden = $detail($entra)['structuredContent'];
+$t->check($hidden['personal_details'] === 'hidden' && !isset($hidden['slots'][0]['signups']) && $hidden['spots_filled'] === 4,
+    'even with access_pta_tools Azure AD users get counts without personal data by default');
+foreach (array('vol_export_signups' => array(), 'vol_update_sheet' => array('title' => 'Changed'), 'vol_link_sheet' => array('event_id' => 302)) as $tool => $args) {
+    $denied = vol_http($entra, vol_call($tool, array('id' => 11) + $args))->data['result'];
+    $t->check($denied['isError'] && strpos($denied['content'][0]['text'], 'Your role is not allowed') !== false, "$tool requires an explicit Azure AD grant");
+}
+Azure_AI_Connectors_Settings::save(array('role_access' => array('azuread' => array('volunteer', 'volunteer_people', 'volunteer_edit'))));
+$t->equals(array('vol_export_signups', 'vol_get_sheet', 'vol_list_sheets'), vol_listed(vol_token(2, array('pta:read'))), 'read-only connections never list granted writes');
 $shown = $detail($entra);
-$t->equals('ada.lovelace@example.test', $shown['structuredContent']['slots'][0]['signups'][0]['email'], 'Azure AD users see volunteer emails, as on the Volunteer admin page');
+$t->equals('ada.lovelace@example.test', $shown['structuredContent']['slots'][0]['signups'][0]['email'], 'explicit names and emails grant enables personal details for Azure AD users');
+$t->equals(3, vol_http($entra, vol_call('vol_export_signups', array('id' => 10)))->data['result']['structuredContent']['count'], 'explicit grant enables export');
 
 Azure_AI_Connectors_Settings::save(array('role_access' => array('editor' => array('volunteer', 'volunteer_people'), 'azuread' => array('volunteer', 'volunteer_edit'))));
 $t->equals('hidden', $detail($editor)['structuredContent']['personal_details'], 'a grid grant cannot give PII to a role without access_pta_tools');
@@ -112,13 +120,16 @@ $notrue = vol_http($admin, vol_call('vol_remove_slot', array('id' => 10, 'slot_i
 $t->check($notrue['isError'], 'confirm must be the boolean true');
 $created = vol_http($entra, vol_call('vol_create_sheet', array('title' => 'X')))->data['result'];
 $t->check($created['isError'], 'Azure AD users cannot create sheets until the grid allows it');
+$edit_grant = array('role_access' => array('azuread' => array('volunteer', 'volunteer_edit')));
+Azure_AI_Connectors_Settings::save($edit_grant);
 $read_only = vol_http(vol_token(2, array('pta:read')), vol_call('vol_update_sheet', array('id' => 11, 'title' => 'Y')))->data['result'];
 $t->check($read_only['isError'] && strpos($read_only['content'][0]['text'], 'read-only') !== false, 'read-only tokens cannot update');
 $ok = vol_http($entra, vol_call('vol_update_sheet', array('id' => 11, 'status' => 'open')))->data['result'];
-$t->check(!$ok['isError'] && $ok['structuredContent']['status'] === 'open', 'Azure AD users can update a sheet');
+$t->check(!$ok['isError'] && $ok['structuredContent']['status'] === 'open' && $ok['structuredContent']['personal_details'] === 'hidden',
+    'explicit edit grant enables updates without personal details');
 
 // ─── Logs and audit ─────────────────────────────────────────────────
-Azure_AI_Connectors_Settings::save(array('rate_limit_per_minute' => 1));
+Azure_AI_Connectors_Settings::save($edit_grant + array('rate_limit_per_minute' => 1));
 WP_Shim::$transients = array();
 $batch = vol_http(vol_token(2), array(
     vol_call('vol_update_sheet', array('id' => 11, 'description' => 'Ask Ada Lovelace (ada.lovelace@example.test)')),

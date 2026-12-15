@@ -53,6 +53,9 @@ function wp_insert_post($data, $wp_error = false) {
 }
 function wp_update_post($data, $wp_error = false) {
     $id = (int) $data['ID'];
+    if ($id === ($GLOBALS['sp_fail_update'] ?? null)) {
+        return $wp_error ? new WP_Error('db_update_error', 'Simulated post update failure') : 0;
+    }
     foreach (array('post_type', 'post_status', 'post_title', 'post_content') as $k) {
         if (isset($data[$k])) {
             $GLOBALS['sp_posts'][$id][$k] = $data[$k];
@@ -73,12 +76,14 @@ function wp_trash_post($id) {
         return false;
     }
     $GLOBALS['sp_posts'][$id]['post_status'] = 'trash';
+    update_post_meta($id, '_wp_trash_meta_time', time());
     Azure_Volunteer_Signup::get_instance()->on_event_trashed($id);
     return get_post($id);
 }
 function wp_untrash_post($id) {
     $id = (int) $id;
     $GLOBALS['sp_posts'][$id]['post_status'] = 'draft';
+    delete_post_meta($id, '_wp_trash_meta_time');
     Azure_Volunteer_Signup::get_instance()->on_event_untrashed($id);
     return get_post($id);
 }
@@ -125,7 +130,7 @@ class Series_Test_WPDB extends Fake_WPDB {
             list($key, $value, $cal, $type) = $args;
             $out = array();
             foreach ($GLOBALS['sp_posts'] as $id => $p) {
-                if ($p['post_type'] === $type && $p['post_status'] !== 'trash'
+                if ($p['post_type'] === $type && ($p['post_status'] !== 'trash' || strpos($sql, "p.post_status <> 'trash'") === false)
                     && (string) get_post_meta($id, $key, true) === (string) $value
                     && (string) get_post_meta($id, '_outlook_calendar_id', true) === (string) $cal) {
                     $out[] = $id;
@@ -137,6 +142,11 @@ class Series_Test_WPDB extends Fake_WPDB {
     }
 
     public function get_var($sql) {
+        if (strpos($sql, 'information_schema.TABLES') !== false) {
+            // Volunteer writes fail closed unless all three tables are InnoDB.
+            $this->prepare_args = array();
+            return '3';
+        }
         if (strpos($sql, "pm.meta_key = '_outlook_event_id'") !== false) {
             list($value, $type) = $this->prepare_args;
             $this->prepare_args = array();
