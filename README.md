@@ -671,6 +671,14 @@ Use the same authentication as Calendar Embed:
 3. Events are assigned to the mapped TEC category
 4. Sync runs on the configured schedule
 5. Duplicate events are prevented by checking event IDs
+6. Events deleted in Outlook are moved to the WordPress trash, and their volunteer sign-up sheets go to the trash with them. Nothing is permanently deleted until the event is deleted from the trash
+
+#### **Deletion safeguards**
+
+- If Microsoft Graph can't be read (timeout, error status, unreadable response, a page failing partway through, or more events than one sync reads), that calendar is skipped. Nothing is trashed, the sign-up sheet cleanup doesn't run, and the run is reported as failed with the reason.
+- One sync won't trash more than 25 events, or more than 50% of a calendar's synced events (prunes of 3 or fewer are exempt from the percentage rule). A larger prune is skipped and reported as an error. Change the limits with the `calendar_sync_prune_max_count` and `calendar_sync_prune_max_percent` settings or the `azure_calendar_sync_prune_limits` filter (`max_count`, `max_percent`, `percent_grace`; 0 turns a rule off).
+- An event the sync trashed is restored, with its sign-up sheets and sign-ups, if Outlook lists it again. Events an admin trashed by hand stay in the trash.
+- The Graph fetch waits up to 45 seconds and retries once after transport errors, HTTP 429/5xx or an unreadable response. Filters: `azure_calendar_graph_timeout`, `azure_calendar_graph_retries`, `azure_calendar_graph_retry_delay`, `azure_calendar_graph_max_pages`, `azure_calendar_sync_max_events` (default 2000).
 
 ### **No Additional Shortcodes**
 

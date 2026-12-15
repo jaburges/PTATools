@@ -1088,6 +1088,11 @@ class Azure_Calendar_Series_Manager {
             // A schedule rewrite can change the Outlook ID. Do not publish a replacement
             // for a manually trashed date, even when the ID no longer matches.
             $post_id = $trash[$date] ?? 0;
+            if ($post_id && Azure_Calendar_Sync_Engine::was_trashed_by_sync($post_id)) {
+                // Use the engine's identity match and untrash hooks, even
+                // if Exchange regenerated the occurrence ID.
+                $post_id = 0;
+            }
             if ($post_id && isset($restore[$date])
                 && get_post_meta($post_id, '_pta_series_exclusion', true) === self::exclusion_marker($s, $post_id, $date)) {
                 if (!wp_untrash_post($post_id)) {
@@ -1381,12 +1386,8 @@ class Azure_Calendar_Series_Manager {
      * @param string $end_iso
      */
     public static function reconcile_from_sync($calendar_id, $mailbox, array $events, $start_iso, $end_iso) {
-        // The pull sync asks calendarView for at most 500 events without
-        // paging. A full page may be truncated, and missing dates would then
-        // look like dates deleted in Outlook.
-        if (count($events) >= 500) {
-            return;
-        }
+        // The caller checks pagination and the prune safety cap before
+        // reaching here. A complete calendar may span several 500-row pages.
         foreach (self::all() as $s) {
             if ($s['series_master_id'] === '' || $s['outlook_calendar_id'] !== (string) $calendar_id) {
                 continue;

@@ -21,6 +21,22 @@ if (!defined('ABSPATH')) {
 
 class Azure_Calendar_Sync_Engine {
 
+    /**
+     * Post meta set on posts the prune step trashed. Its value is the post's
+     * `_wp_trash_meta_time` at that moment, so a post an admin restored and
+     * later trashed by hand no longer matches and stays in the trash.
+     */
+    const TRASHED_BY_SYNC_META = '_pta_trashed_by_sync';
+
+    /** Default cap on posts one prune may trash for one calendar. */
+    const DEFAULT_PRUNE_MAX_COUNT = 25;
+
+    /** Default cap on the share (%) of a calendar's synced posts one prune may trash. */
+    const DEFAULT_PRUNE_MAX_PERCENT = 50;
+
+    /** Prunes of up to this many posts ignore the percentage cap, so small calendars can still lose events. */
+    const DEFAULT_PRUNE_PERCENT_GRACE = 3;
+
     /** @var Azure_Calendar_GraphAPI|null */
     private $graph_api;
 
@@ -86,6 +102,7 @@ class Azure_Calendar_Sync_Engine {
                     'events_synced'  => $results['total_events_synced']  ?? 0,
                     'events_deleted' => $results['total_events_deleted'] ?? 0,
                     'errors'         => $results['total_errors']         ?? 0,
+                    'message'        => $results['message']              ?? '',
                 ),
                 ($results['success'] ?? false) ? 'success' : 'error'
             );
@@ -151,6 +168,9 @@ class Azure_Calendar_Sync_Engine {
                     'events_synced'  => $result['events_synced']  ?? 0,
                     'events_deleted' => $result['events_deleted'] ?? 0,
                     'errors'         => $result['errors']         ?? 0,
+                    'message'        => empty($result['success'])
+                        ? self::failure_message(array($mapping->outlook_calendar_name . ': ' . ($result['error_message'] ?? 'sync failed')))
+                        : '',
                 ),
                 ($result['success'] ?? false) ? 'success' : 'error'
             );
@@ -219,6 +239,7 @@ class Azure_Calendar_Sync_Engine {
             'total_errors'         => 0,
             'calendar_results'     => array(),
         );
+        $failures = array();
 
         foreach ($mappings as $mapping) {
             $mapping_mailbox = class_exists('Azure_Calendar_Connections')
@@ -233,6 +254,10 @@ class Azure_Calendar_Sync_Engine {
                 $mapping_mailbox
             );
 
+            $calendar_name = (string) ($mapping->outlook_calendar_name ?? '');
+            if ($calendar_name !== '') {
+                $result['calendar_name'] = $calendar_name;
+            }
             $result_key = $mapping_mailbox . '::' . $mapping->outlook_calendar_id;
             $overall['calendar_results'][$result_key] = $result;
             $overall['total_events_synced']  += (int) ($result['events_synced']  ?? 0);
@@ -241,9 +266,15 @@ class Azure_Calendar_Sync_Engine {
 
             if (empty($result['success'])) {
                 $overall['success'] = false;
+                $failures[] = ($calendar_name !== '' ? $calendar_name : $mapping->outlook_calendar_id)
+                    . ': ' . ($result['error_message'] ?? 'sync failed');
             }
 
             $manager->update_last_sync($mapping->outlook_calendar_id, $mapping_mailbox);
+        }
+
+        if ($failures) {
+            $overall['message'] = self::failure_message($failures);
         }
 
         Azure_Logger::info(
@@ -289,55 +320,42 @@ class Azure_Calendar_Sync_Engine {
             'Calendar'
         );
 
+        $max_events = max(1, (int) self::filter('azure_calendar_sync_max_events', 2000, $calendar_id));
+
         try {
             $events = $this->graph_api->get_calendar_events(
                 $calendar_id,
                 $start_date,
                 $end_date,
-                500,
+                $max_events,
                 true,
                 $user_email,
                 $mailbox_email
             );
         } catch (\Throwable $e) {
-            Azure_Logger::error('Calendar Sync Engine: Graph fetch threw - ' . $e->getMessage(), 'Calendar');
-            return array(
-                'success'        => false,
-                'calendar_id'    => $calendar_id,
-                'events_synced'  => 0,
-                'events_deleted' => 0,
-                'errors'         => 1,
-                'error_message'  => $e->getMessage(),
-            );
+            return $this->fetch_failed_result($calendar_id, 'Graph fetch threw - ' . $e->getMessage());
         }
 
         // A failed request also comes back as an empty list, and pruning treats
         // absence as deletion — so a transient 401/429/timeout would trash every
-        // local pta_event in the window. Bail out before the prune step unless
-        // we know the fetch actually succeeded.
+        // local pta_event in the window. Bail out before any writes unless we
+        // know the fetch actually succeeded.
         $fetch_error = method_exists($this->graph_api, 'get_last_fetch_error')
             ? $this->graph_api->get_last_fetch_error()
             : null;
+        if ($fetch_error === null && !is_array($events)) {
+            $fetch_error = 'Graph returned no event list';
+        }
         if ($fetch_error !== null) {
-            Azure_Logger::error(
-                "Calendar Sync Engine: skipping {$calendar_id} — Graph fetch failed ({$fetch_error}); not pruning local events",
-                'Calendar'
-            );
-            return array(
-                'success'        => false,
-                'calendar_id'    => $calendar_id,
-                'events_synced'  => 0,
-                'events_deleted' => 0,
-                'errors'         => 1,
-                'error_message'  => $fetch_error,
-            );
+            return $this->fetch_failed_result($calendar_id, $fetch_error);
         }
 
-        // Normalize to array even if Graph returned null so the prune step
-        // still runs — a genuine empty response means every local pta_event
-        // that pointed at this calendar is an orphan and should be trashed.
-        if (!is_array($events)) {
-            $events = array();
+        $truncated = method_exists($this->graph_api, 'is_last_fetch_truncated')
+            && $this->graph_api->is_last_fetch_truncated();
+        if ($truncated) {
+            // A missing page could contain another occurrence with the same
+            // identity. Do not relink a post using only part of the series.
+            return $this->fetch_failed_result($calendar_id, 'Graph has more events than one sync reads (' . count($events) . ' read)');
         }
 
         $synced       = 0;
@@ -351,6 +369,11 @@ class Azure_Calendar_Sync_Engine {
         $this->set_batch_event_ids($events);
 
         foreach ($events as $event) {
+            // Outlook still has this event even if writing it fails below,
+            // so its existing post must not be pruned.
+            if (is_array($event) && !empty($event['id'])) {
+                $seen_ids[(string) $event['id']] = true;
+            }
             try {
                 $categories = class_exists('Azure_Calendar_Mapping_Manager')
                     ? Azure_Calendar_Mapping_Manager::categories_for_event($event, $category_or_mapping)
@@ -361,17 +384,14 @@ class Azure_Calendar_Sync_Engine {
                         $categories = array($series_category);
                     }
                 }
-                $wrote = false;
+                $wrote = true;
                 foreach ($write_types as $post_type) {
-                    if ($this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email)) {
-                        $wrote = true;
+                    if (!$this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email)) {
+                        $wrote = false;
                     }
                 }
                 if ($wrote) {
                     $synced++;
-                    if (!empty($event['id'])) {
-                        $seen_ids[(string) $event['id']] = true;
-                    }
                 } else {
                     $errors++;
                 }
@@ -382,9 +402,38 @@ class Azure_Calendar_Sync_Engine {
             }
         }
 
-        // Series the plugin wrote: record Outlook-side changes (drift, single
-        // date exceptions, deleted dates) for the Series admin tab. Read-only.
-        if (class_exists('Azure_Calendar_Series_Manager')) {
+        // Prune posts whose Outlook source has been deleted.
+        // Scoped to (a) this calendar, (b) each write post type, and
+        // (c) the same date window we just asked Graph about. Skipped when
+        // Graph had more events than we read, or when the prune is larger
+        // than the safety cap allows.
+        $deleted       = 0;
+        $prune_skipped = '';
+        if ($errors) {
+            $prune_skipped = 'One or more Outlook events could not be saved; nothing was removed';
+        } elseif (defined('EMPTY_TRASH_DAYS') && !EMPTY_TRASH_DAYS) {
+            $prune_skipped = 'WordPress trash is disabled; refusing permanent deletion';
+        } else {
+            $limits = self::prune_limits($calendar_id);
+            $plans  = array();
+            foreach ($write_types as $post_type) {
+                $plans[$post_type] = $this->plan_prune($calendar_id, $seen_ids, $start_date, $end_date, $post_type);
+                $blocked = self::prune_cap_exceeded(count($plans[$post_type]['orphans']), $plans[$post_type]['candidates'], $limits);
+                if ($blocked !== '') {
+                    $prune_skipped = "{$blocked}; nothing was removed (raise calendar_sync_prune_max_count / calendar_sync_prune_max_percent or the azure_calendar_sync_prune_limits filter if this is intended)";
+                    break;
+                }
+            }
+            if ($prune_skipped === '') {
+                foreach ($plans as $post_type => $plan) {
+                    $deleted += $this->trash_orphans($plan['orphans'], $post_type);
+                }
+            }
+        }
+
+        // Only a complete snapshot that passed the deletion guard can
+        // establish that a series date disappeared in Outlook.
+        if ($prune_skipped === '' && class_exists('Azure_Calendar_Series_Manager')) {
             try {
                 Azure_Calendar_Series_Manager::reconcile_from_sync($calendar_id, (string) $mailbox_email, $events, $start_date, $end_date);
             } catch (\Throwable $e) {
@@ -392,17 +441,13 @@ class Azure_Calendar_Sync_Engine {
             }
         }
 
-        // Prune posts whose Outlook source has been deleted.
-        // Scoped to (a) this calendar, (b) each write post type, and
-        // (c) the same date window we just asked Graph about.
-        $deleted = 0;
-        foreach ($write_types as $post_type) {
-            $deleted += $this->prune_deleted_events($calendar_id, $seen_ids, $start_date, $end_date, $post_type);
-        }
-        if (class_exists('Azure_Volunteer_Signup')) {
+        if ($prune_skipped !== '') {
+            $errors = max(1, $errors);
+            Azure_Logger::error("Calendar Sync Engine: {$calendar_id} prune skipped - {$prune_skipped}. Sign-up sheet cleanup skipped too.", 'Calendar');
+        } elseif (class_exists('Azure_Volunteer_Signup')) {
             $orphans = Azure_Volunteer_Signup::purge_orphan_sheets();
             if ($orphans) {
-                Azure_Logger::info("Calendar Sync Engine: deleted {$orphans} sign-up sheet(s) whose event was removed", 'Calendar');
+                Azure_Logger::info("Calendar Sync Engine: moved {$orphans} sign-up sheet(s) whose event was removed to the trash", 'Calendar');
             }
         }
 
@@ -411,19 +456,138 @@ class Azure_Calendar_Sync_Engine {
             'Calendar'
         );
 
-        return array(
-            'success'        => true,
+        $result = array(
+            'success'        => $prune_skipped === '',
             'calendar_id'    => $calendar_id,
             'events_synced'  => $synced,
             'events_deleted' => $deleted,
             'errors'         => $errors,
+            'prune_skipped'  => $prune_skipped !== '',
+        );
+        if ($prune_skipped !== '') {
+            $result['error_message'] = $prune_skipped;
+        }
+        return $result;
+    }
+
+    /**
+     * Result for a calendar whose Graph fetch failed. Nothing was written,
+     * trashed or purged.
+     *
+     * @param string $calendar_id
+     * @param string $fetch_error
+     * @return array
+     */
+    private function fetch_failed_result($calendar_id, $fetch_error) {
+        Azure_Logger::error(
+            "Calendar Sync Engine: skipping {$calendar_id} — Graph fetch failed ({$fetch_error}); not pruning local events or sign-up sheets. synced=0, deleted=0, errors=1",
+            'Calendar'
+        );
+        return array(
+            'success'        => false,
+            'calendar_id'    => $calendar_id,
+            'events_synced'  => 0,
+            'events_deleted' => 0,
+            'errors'         => 1,
+            'prune_skipped'  => true,
+            'error_message'  => $fetch_error,
         );
     }
 
     /**
-     * Trash every pta_event whose `_outlook_calendar_id` matches and
+     * One-line summary of the calendars that failed, for the admin notice,
+     * the activity log and the AI Connectors sync tool.
+     *
+     * @param string[] $failures "Calendar: reason" lines.
+     * @return string
+     */
+    public static function failure_message(array $failures) {
+        $count = count($failures);
+        return ($count === 1
+                ? '1 calendar failed to sync, so no events or sign-up sheets were removed from it: '
+                : "{$count} calendars failed to sync, so no events or sign-up sheets were removed from them: ")
+            . implode(' | ', $failures);
+    }
+
+    /**
+     * Safety cap on one prune, from settings and the
+     * `azure_calendar_sync_prune_limits` filter. A zero disables that rule.
+     *
+     * @param string $calendar_id
+     * @return array{max_count:int,max_percent:int,percent_grace:int}
+     */
+    public static function prune_limits($calendar_id = '') {
+        $limits = array(
+            'max_count'     => (int) Azure_Settings::get_setting('calendar_sync_prune_max_count', self::DEFAULT_PRUNE_MAX_COUNT),
+            'max_percent'   => (int) Azure_Settings::get_setting('calendar_sync_prune_max_percent', self::DEFAULT_PRUNE_MAX_PERCENT),
+            'percent_grace' => self::DEFAULT_PRUNE_PERCENT_GRACE,
+        );
+        $limits = self::filter('azure_calendar_sync_prune_limits', $limits, $calendar_id);
+        return array(
+            'max_count'     => max(0, (int) ($limits['max_count'] ?? 0)),
+            'max_percent'   => max(0, (int) ($limits['max_percent'] ?? 0)),
+            'percent_grace' => max(0, (int) ($limits['percent_grace'] ?? 0)),
+        );
+    }
+
+    /**
+     * Why a prune of $orphans out of $candidates synced posts is too large,
+     * or '' when it is allowed.
+     *
+     * @param int   $orphans    Posts the prune would trash.
+     * @param int   $candidates Synced posts for this calendar in the window.
+     * @param array $limits     From prune_limits().
+     * @return string
+     */
+    public static function prune_cap_exceeded($orphans, $candidates, array $limits) {
+        $orphans    = (int) $orphans;
+        $candidates = (int) $candidates;
+        if ($orphans <= 0) {
+            return '';
+        }
+        $max_count = (int) ($limits['max_count'] ?? 0);
+        if ($max_count > 0 && $orphans > $max_count) {
+            return "would trash {$orphans} events, more than the limit of {$max_count} per sync";
+        }
+        $max_percent = (int) ($limits['max_percent'] ?? 0);
+        $grace       = (int) ($limits['percent_grace'] ?? 0);
+        if ($max_percent > 0 && $orphans > $grace && $candidates > 0 && $orphans * 100 > $max_percent * $candidates) {
+            $percent = (int) round($orphans * 100 / $candidates);
+            return "would trash {$orphans} of {$candidates} synced events ({$percent}%), more than the limit of {$max_percent}% per sync";
+        }
+        return '';
+    }
+
+    /**
+     * Whether a trashed post was put there by the prune step and has not
+     * been restored or re-trashed by hand since.
+     *
+     * @param int $post_id
+     * @return bool
+     */
+    public static function was_trashed_by_sync($post_id) {
+        $marker     = (string) get_post_meta((int) $post_id, self::TRASHED_BY_SYNC_META, true);
+        $trashed_at = (string) get_post_meta((int) $post_id, '_wp_trash_meta_time', true);
+        return $marker !== '' && $marker === $trashed_at;
+    }
+
+    /**
+     * apply_filters() when WordPress is loaded.
+     *
+     * @param string $hook
+     * @param mixed  $value
+     * @param mixed  ...$args
+     * @return mixed
+     */
+    private static function filter($hook, $value, ...$args) {
+        return function_exists('apply_filters') ? apply_filters($hook, $value, ...$args) : $value;
+    }
+
+    /**
+     * Find every pta_event whose `_outlook_calendar_id` matches and
      * whose `_outlook_event_id` is NOT in the seen set, provided its
-     * `_EventStartDate` falls within the supplied sync window.
+     * `_EventStartDate` falls within the supplied sync window. The caller
+     * checks the safety cap, then trashes them with trash_orphans().
      *
      * Why the window filter: Graph was only asked about events in
      * [$start, $end]. An older or further-future pta_event is missing
@@ -444,10 +608,12 @@ class Azure_Calendar_Sync_Engine {
      * @param string $start_date_iso ISO 8601 window start (UTC, e.g. `2026-05-01T00:00:00Z`).
      * @param string $end_date_iso   ISO 8601 window end.
      * @param string $post_type      Event store post type.
-     * @return int Count of posts trashed.
+     * @return array{candidates:int,orphans:array<int,string>} Synced posts in the window, and post id => outlook id to trash.
      */
-    private function prune_deleted_events($calendar_id, array $seen_ids, $start_date_iso, $end_date_iso, $post_type = 'pta_event') {
+    private function plan_prune($calendar_id, array $seen_ids, $start_date_iso, $end_date_iso, $post_type = 'pta_event') {
         global $wpdb;
+
+        $plan = array('candidates' => 0, 'orphans' => array());
 
         // Convert ISO-Z to WP-local 'Y-m-d H:i:s' to compare against
         // `_EventStartDate` (which is WP-local in TEC's schema, see
@@ -456,7 +622,7 @@ class Azure_Calendar_Sync_Engine {
         $window_start = $this->iso_to_wp_local($start_date_iso, $wp_tz);
         $window_end   = $this->iso_to_wp_local($end_date_iso,   $wp_tz);
         if ($window_start === false || $window_end === false) {
-            return 0;
+            return $plan;
         }
 
         // Candidate posts: same calendar, start date inside the window,
@@ -488,21 +654,45 @@ class Azure_Calendar_Sync_Engine {
         ));
 
         if (empty($candidates)) {
-            return 0;
+            return $plan;
         }
 
-        $deleted = 0;
+        $plan['candidates'] = count($candidates);
         foreach ($candidates as $row) {
             $outlook_id = (string) $row->outlook_event_id;
             if ($outlook_id === '' || isset($seen_ids[$outlook_id])) {
                 // Still present in Outlook — leave alone.
                 continue;
             }
+            $plan['orphans'][(int) $row->ID] = $outlook_id;
+        }
 
-            $post_id = (int) $row->ID;
+        return $plan;
+    }
+
+    /**
+     * Trash the posts plan_prune() found, marking each so it is restored if
+     * its Outlook event comes back.
+     *
+     * Why trash (not force-delete): trash is reversible from the WP admin
+     * Events list within the standard 30-day retention, and upsert_event()
+     * restores a sync-trashed post on its own when Graph lists it again.
+     *
+     * @param array<int,string> $orphans   post id => outlook event id.
+     * @param string            $post_type Event store post type.
+     * @return int Count of posts trashed.
+     */
+    private function trash_orphans(array $orphans, $post_type = 'pta_event') {
+        $deleted = 0;
+        foreach ($orphans as $post_id => $outlook_id) {
+            $post_id = (int) $post_id;
             $result  = wp_trash_post($post_id);
             if ($result) {
                 $deleted++;
+                $trashed_at = (string) get_post_meta($post_id, '_wp_trash_meta_time', true);
+                if ($trashed_at !== '') {
+                    update_post_meta($post_id, self::TRASHED_BY_SYNC_META, $trashed_at);
+                }
                 Azure_Logger::info(
                     "Calendar Sync Engine: trashed orphan {$post_type} #{$post_id} (outlook_event_id={$outlook_id})",
                     'Calendar'
@@ -592,14 +782,28 @@ class Azure_Calendar_Sync_Engine {
             'post_content' => $description,
         );
 
+        $restored = false;
         if ($existing_id) {
             $existing_status = function_exists('get_post_status') ? get_post_status($existing_id) : '';
-            if (!self::may_update_existing_outlook_event($existing_status)) {
+            $trashed_by_sync = $existing_status === 'trash' && self::was_trashed_by_sync($existing_id);
+            if (!self::may_update_existing_outlook_event($existing_status, $trashed_by_sync)) {
                 Azure_Logger::info(
                     "Calendar Sync Engine: leaving trashed {$post_type} #{$existing_id} in trash (outlook_event_id={$outlook_event_id})",
                     'Calendar'
                 );
                 return $existing_id;
+            }
+            if ($trashed_by_sync) {
+                // Fires untrashed_post, which restores the event's sign-up sheets.
+                if (!wp_untrash_post($existing_id)) {
+                    Azure_Logger::error("Calendar Sync Engine: failed to restore sync-trashed {$post_type} #{$existing_id} (outlook_event_id={$outlook_event_id})", 'Calendar');
+                    return false;
+                }
+                $restored = true;
+                Azure_Logger::info(
+                    "Calendar Sync Engine: restored {$post_type} #{$existing_id} from the trash; its Outlook event is back (outlook_event_id={$outlook_event_id})",
+                    'Calendar'
+                );
             }
             $post_data['ID'] = $existing_id;
             $post_id = wp_update_post($post_data, true);
@@ -614,6 +818,9 @@ class Azure_Calendar_Sync_Engine {
         }
 
         $post_id = (int) $post_id;
+        if ($restored) {
+            delete_post_meta($post_id, self::TRASHED_BY_SYNC_META);
+        }
 
         // Core event meta (matches TEC's stored schema; pta_event reuses these names)
         update_post_meta($post_id, '_EventStartDate', $start_local);
@@ -742,15 +949,18 @@ class Azure_Calendar_Sync_Engine {
     /**
      * Whether an existing Outlook-linked post may be overwritten.
      *
-     * Trashed posts stay trashed. Graph calendarView can keep listing a
-     * deleted series (sometimes even with isCancelled=false); publishing
-     * over the trash row would put the meetings back on the site.
+     * Posts an admin trashed stay trashed. Graph calendarView can keep
+     * listing a deleted series (sometimes even with isCancelled=false);
+     * publishing over the trash row would put the meetings back on the
+     * site. Posts the sync itself trashed (see was_trashed_by_sync()) are
+     * restored, because Outlook listing them again means they are back.
      *
-     * @param string $post_status WordPress post status.
+     * @param string $post_status     WordPress post status.
+     * @param bool   $trashed_by_sync Whether the prune step trashed it.
      * @return bool
      */
-    public static function may_update_existing_outlook_event($post_status) {
-        return $post_status !== 'trash';
+    public static function may_update_existing_outlook_event($post_status, $trashed_by_sync = false) {
+        return $post_status !== 'trash' || $trashed_by_sync;
     }
 
     /**
@@ -774,7 +984,10 @@ class Azure_Calendar_Sync_Engine {
         $result = false;
         foreach ($write_types as $post_type) {
             $post_id = $this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email);
-            if ($post_id && ($result === false || $post_type === 'pta_event')) {
+            if (!$post_id) {
+                return false;
+            }
+            if ($result === false || $post_type === 'pta_event') {
                 $result = (int) $post_id;
             }
         }
@@ -849,7 +1062,7 @@ class Azure_Calendar_Sync_Engine {
             if ($value === '') {
                 continue;
             }
-            foreach ($this->find_live_events_by_meta($meta_key, $value, (string) $calendar_id, $post_type) as $candidate) {
+            foreach ($this->find_occurrences_by_meta($meta_key, $value, (string) $calendar_id, $post_type) as $candidate) {
                 $owner = (string) get_post_meta($candidate, '_outlook_event_id', true);
                 if ($owner !== '' && $owner !== (string) $event['id'] && isset($this->batch_event_ids[$owner])) {
                     continue;
@@ -863,7 +1076,7 @@ class Azure_Calendar_Sync_Engine {
     /**
      * @return int[]
      */
-    private function find_live_events_by_meta($meta_key, $meta_value, $calendar_id, $post_type) {
+    private function find_occurrences_by_meta($meta_key, $meta_value, $calendar_id, $post_type) {
         global $wpdb;
         $ids = $wpdb->get_col($wpdb->prepare(
             "SELECT p.ID FROM {$wpdb->posts} p
@@ -873,8 +1086,7 @@ class Azure_Calendar_Sync_Engine {
                AND pm.meta_value = %s
                AND cal.meta_value = %s
                AND p.post_type = %s
-               AND p.post_status <> 'trash'
-             ORDER BY p.ID ASC
+             ORDER BY (p.post_status = 'trash') ASC, p.ID ASC
              LIMIT 10",
             $meta_key,
             $meta_value,
@@ -904,6 +1116,7 @@ class Azure_Calendar_Sync_Engine {
              WHERE pm.meta_key = '_outlook_event_id'
                AND pm.meta_value = %s
                AND p.post_type = %s
+             ORDER BY (p.post_status = 'trash') ASC, p.ID ASC
              LIMIT 1",
             $outlook_event_id,
             $post_type

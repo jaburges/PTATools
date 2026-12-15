@@ -2,7 +2,7 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
-## 3.147.218 — Recurring series written from WordPress
+## 3.147.220 — Recurring series written from WordPress
 
 ### Added
 
@@ -21,6 +21,23 @@ Release notes for PTA Tools, newest first. Earlier versions are on the [wiki cha
 ### Fixed
 
 - When Outlook gives the dates of a recurring series new IDs (for example after its time changes), Calendar Sync now keeps the same events instead of creating new ones and trashing the old. Volunteer sign-up sheets and sign-ups on those dates are no longer deleted. Matching falls back from the Outlook ID to the `iCalUId`, then to the series master and original date.
+
+- Calendar series updates stop on malformed or incomplete Outlook responses. Failed occurrence writes block cleanup. A change of Outlook ID no longer bypasses manual trash or detaches sign-ups from a returning sync-trashed occurrence.
+
+## 3.147.218 — Calendar sync no longer trashes events when Outlook can't be read
+
+### Fixed
+
+- **A failed Outlook fetch no longer empties the calendar** ([#87](https://github.com/jaburges/PTATools/issues/87)). When Microsoft Graph timed out, calendar sync treated the result as an empty calendar. It trashed every synced event, permanently deleted their volunteer sign-up sheets and still reported 0 errors. Now every failure is recorded: transport errors such as cURL timeouts, error statuses, unreadable responses and a page failing partway through. On a failure the sync skips that calendar. Nothing is trashed, the sign-up sheet cleanup doesn't run, and the run counts as an error. The sync history, the **Sync now** message and the AI Connectors sync tool all name the calendar and the reason.
+- Calendar sync reads every page of a large calendar (`@odata.nextLink`), up to 2,000 events. If Graph has more than one sync reads, the calendar is skipped without changes.
+- An event that failed to save during a sync was trashed as if Outlook had deleted it. It is now kept.
+- Trashed events that come back in Outlook are restored. When an event the sync trashed is listed again, its post is restored and updated instead of being left in the trash. Events an admin trashed by hand still stay in the trash.
+
+### Changed
+
+- **Safety cap on deletions.** One sync won't trash more than 25 events, or more than 50% of a calendar's synced events (prunes of 3 or fewer are exempt from the percentage rule). A larger prune is skipped and reported as an error, with what it would have removed. Change the limits with the `calendar_sync_prune_max_count` and `calendar_sync_prune_max_percent` settings or the `azure_calendar_sync_prune_limits` filter.
+- **Volunteer sign-up sheets go to the trash with their event instead of being deleted.** Their activities and sign-ups are kept, and restoring the event, by hand or because it came back in Outlook, brings the sheets back with the status they had. Sheets are only deleted when the event is permanently deleted. Restoring an event no longer reopens sheets an organizer had closed.
+- The Graph calendar fetch waits up to 45 seconds instead of 30, and retries once after a transport error, HTTP 429 or 5xx, or an unreadable response.
 
 ## 3.147.217 — Newsletter draft editing, designer fixes and Media Library tools
 
