@@ -81,7 +81,12 @@ COPY --chown=www-data:www-data wp-content/object-cache.php /usr/src/wordpress/wp
 COPY --chown=www-data:www-data wp-content/plugins/ /usr/src/wordpress/wp-content/plugins/
 COPY --chown=www-data:www-data ["azure-plugin/", "/usr/src/wordpress/wp-content/plugins/Azure Plugin/"]
 
+# verify-image-plugins.sh runs this in the final image against the checkout's
+# manifest digest and PTA Tools version, after the builder commits the layers.
+COPY plugin-checks.sh required-plugins.conf /usr/local/share/wp-image/
 RUN set -eux; \
+    test -f /var/www/html/wp-content/plugins/woocommerce-payments/woocommerce-payments.php; \
+    test -f /var/www/html/wp-content/plugins/templatespare/templatespare.php; \
     test -f /var/www/html/wp-content/plugins/woocommerce-gateway-stripe/woocommerce-gateway-stripe.php; \
     test -f /var/www/html/wp-content/plugins/redis-cache/redis-cache.php; \
     test -f /var/www/html/wp-content/plugins/multiple-roles/multiple-roles.php; \
