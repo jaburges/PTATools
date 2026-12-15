@@ -154,6 +154,10 @@
 	max-width: 640px;
 }
 
+.azure-admin-menu-editor [hidden] {
+	display: none;
+}
+
 .azure-ame-toolbar {
 	display: flex;
 	flex-wrap: wrap;

@@ -10,6 +10,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-selling-access.php';
+
 class Azure_Classes_Module {
     
     private static $instance = null;
@@ -289,17 +291,106 @@ class Azure_Classes_Module {
         }
     }
     
-    /**
-     * AJAX: Set final price for a class product
-     */
-    public function ajax_set_final_price() {
-        check_ajax_referer('azure_plugin_nonce', 'nonce');
-        
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
+    /** Only persisted WP user IDs count. An invitation email is not an assignment. */
+    public static function is_assigned($product) {
+        $uid = get_current_user_id();
+        if (!$uid || !current_user_can('pta_classes_assigned') || !$product || $product->get_type() !== 'class') {
+            return false;
         }
-        
-        $product_id = intval($_POST['product_id'] ?? 0);
+        $id = (int) $product->get_id();
+        return $id > 0 && (
+            (int) get_post_field('post_author', $id, 'raw') === $uid
+            || (string) get_post_meta($id, '_class_chaperone', true) === (string) $uid
+            || (class_exists('Azure_PTA_Access') && Azure_PTA_Access::assigned_record($uid, 'pta_classes_assigned', 'class', $id))
+        );
+    }
+
+    public static function can_view_class($product) {
+        return $product && $product->get_type() === 'class'
+            && (Azure_Selling_Access::can_manage_shop() || self::can_view_commitments($product));
+    }
+
+    public static function can_view_commitments($product) {
+        if (!$product || $product->get_type() !== 'class' || $product->get_id() <= 0) {
+            return false;
+        }
+        if (current_user_can('manage_options')) {
+            return true;
+        }
+        return in_array($product->get_status(), array('publish', 'draft', 'pending'), true)
+            && (current_user_can('pta_classes_reconcile') || self::is_assigned($product));
+    }
+
+    /** Scan orders once for the visible classes instead of once per product. */
+    public static function enrollment_summary($products, $selected = null) {
+        $counts = array();
+        foreach ($products as $product) {
+            if (self::can_view_class($product) && get_post_meta($product->get_id(), '_class_variable_pricing', true) === 'yes') {
+                $counts[$product->get_id()] = 0;
+            }
+        }
+        $selected_id = self::can_view_commitments($selected) ? (int) $selected->get_id() : 0;
+        if (!$selected_id && !$counts) {
+            return array($counts, array());
+        }
+        $contacts = current_user_can('manage_options') || self::is_assigned($selected);
+        $payments = current_user_can('manage_options') || current_user_can('pta_classes_reconcile');
+        $rows = array();
+        foreach (self::enrollment_orders() as $order) {
+            foreach ($order->get_items() as $item) {
+                $id = (int) $item->get_product_id();
+                if (isset($counts[$id])) {
+                    $counts[$id] += $item->get_quantity();
+                }
+                // Never expose other items or whole totals from a mixed checkout.
+                if (!$selected_id || $id !== $selected_id) {
+                    continue;
+                }
+                $row = array('quantity' => $item->get_quantity());
+                if ($contacts) {
+                    $row['customer'] = $order->get_formatted_billing_full_name();
+                    $row['email'] = $order->get_billing_email();
+                }
+                if ($payments) {
+                    $row['order_id'] = $order->get_id();
+                    $row['status'] = $order->get_status();
+                    $row['amount'] = $item->get_total() . ' ' . $order->get_currency();
+                }
+                $rows[] = $row;
+            }
+        }
+        return array($counts, $rows);
+    }
+
+    private static function enrollment_orders() {
+        $page = 1;
+        do {
+            $orders = wc_get_orders(array(
+                'type' => 'shop_order',
+                'status' => array('committed', 'awaiting-payment', 'processing', 'completed'),
+                'limit' => 100,
+                'page' => $page++,
+                'orderby' => 'ID',
+                'order' => 'ASC',
+            ));
+            yield from $orders;
+        } while (count($orders) === 100);
+    }
+
+    /** Price changes and whole-order payment requests are not reconciliation. */
+    private function require_ajax_product($read_only = false) {
+        check_ajax_referer('azure_plugin_nonce', 'nonce');
+        $id = intval($_POST['product_id'] ?? 0);
+        $product = $id > 0 ? wc_get_product($id) : false;
+        if (!$product || $product->get_type() !== 'class'
+            || ($read_only ? !self::can_view_commitments($product) : !current_user_can('manage_options'))) {
+            wp_send_json_error('Unauthorized', 403);
+        }
+        return $product;
+    }
+
+    public function ajax_set_final_price() {
+        $product_id = $this->require_ajax_product()->get_id();
         $final_price = floatval($_POST['final_price'] ?? 0);
         
         if (!$product_id || $final_price <= 0) {
@@ -326,16 +417,14 @@ class Azure_Classes_Module {
      * AJAX: Get commitment count for a product
      */
     public function ajax_get_commitments() {
-        check_ajax_referer('azure_plugin_nonce', 'nonce');
-        
+        $product = $this->require_ajax_product(true);
+        $product_id = $product->get_id();
         if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        $product_id = intval($_POST['product_id'] ?? 0);
-        
-        if (!$product_id) {
-            wp_send_json_error('Invalid product ID');
+            list(, $rows) = self::enrollment_summary(array(), $product);
+            wp_send_json_success(array(
+                'count' => array_sum(array_column($rows, 'quantity')),
+                'orders' => $rows,
+            ));
         }
         
         if (class_exists('Azure_Classes_Commitment')) {
@@ -356,17 +445,7 @@ class Azure_Classes_Module {
      * AJAX: Send payment requests to all committed customers
      */
     public function ajax_send_payment_requests() {
-        check_ajax_referer('azure_plugin_nonce', 'nonce');
-        
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        $product_id = intval($_POST['product_id'] ?? 0);
-        
-        if (!$product_id) {
-            wp_send_json_error('Invalid product ID');
-        }
+        $product_id = $this->require_ajax_product()->get_id();
         
         // Check if final price is set
         $final_price = get_post_meta($product_id, '_class_final_price', true);

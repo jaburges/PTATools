@@ -2,6 +2,14 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
+## 3.148.0 — PTA assignment-based access and wp-admin navigation
+
+- Microsoft sign-in keeps WordPress Editor rights. The Azure AD role no longer adds site-wide settings or unrestricted PTA Tools access. Separate Administrator, Finance, Shop Manager and other WordPress grants are preserved.
+- Active positions, their departments, linked VP duties and direct department memberships contribute task permissions. Removing a duty removes only access that depended on it. Microsoft job-title imports are for review, not automatic authorization.
+- Under **PTA Tools → Access & AI**, administrators can map tasks, manage direct department membership, hide links, and check an account’s access. The existing WordPress role menu editor now filters by permission. Hiding links never grants or revokes a task.
+- **Settings**, **Access & AI** and **Maintenance** group administration links. Calendar creation is separate from management; Microsoft connection, sync and calendar defaults are in Settings → Calendar. Operational pages check individual task and record access.
+- See [assignment access and handover](docs/runbooks/pta-assignment-access.md) for upgrade checks and rollback.
+
 ## 3.147.221 — One Microsoft sign-in for the Calendar, series in AI Connectors, Event Manager role and skip-date sources
 
 **After upgrading:** an administrator must click **Connect Microsoft account** on Calendar → Series (if that hasn't been done already). Calendar sync no longer uses the old Calendar Config sign-in, so it pauses until the shared sign-in is connected. Nothing is deleted while it's paused.

@@ -17,6 +17,7 @@ class Rsvp_State {
     public static $user_meta = array();
     public static $mail = array();
     public static $can = true;
+    public static $caps = array();
     public static $widgets = array();
 }
 
@@ -39,7 +40,12 @@ function get_users($args) {
 }
 function get_edit_post_link($id, $context = 'display') { return 'https://example.test/wp-admin/post.php?post=' . (int) $id . '&action=edit'; }
 function wp_nonce_url($url, $action = -1) { return $url . '&_wpnonce=abc'; }
-function current_user_can($cap) { return Rsvp_State::$can; }
+function current_user_can($cap) { return Rsvp_State::$can || in_array($cap, Rsvp_State::$caps, true); }
+function get_current_user_id() { return 17; }
+function get_posts($args) { return array_values(Rsvp_State::$posts); }
+function apply_filters($hook, $value, ...$args) {
+    return $value || ($hook === 'pta_event_user_assigned' && $args === array(202, 17, 'pta_rsvp_assigned'));
+}
 function wp_add_dashboard_widget($id, $title, $cb) { Rsvp_State::$widgets[$id] = $title; }
 function wp_login_url($redirect = '') { return 'https://example.test/wp-login.php?redirect_to=' . rawurlencode($redirect); }
 function wp_mail($to, $subject, $body, $headers = array()) {
@@ -80,6 +86,7 @@ class Rsvp_WPDB extends Fake_WPDB {
 $GLOBALS['wpdb'] = new Rsvp_WPDB();
 WP_Shim::$timezone = 'America/Los_Angeles';
 
+require_once dirname(__DIR__) . '/Azure Plugin/includes/class-event-cpt.php';
 require_once dirname(__DIR__) . '/Azure Plugin/includes/class-event-rsvp.php';
 
 $t = new TestRunner('RSVP dashboard cards');
@@ -88,6 +95,7 @@ function add_event($id, $title, $start, $end, $extra = array()) {
     Rsvp_State::$posts[$id] = (object) array(
         'ID'           => $id,
         'post_type'    => 'pta_event',
+        'post_author'  => 0,
         'post_status'  => $extra['status'] ?? 'publish',
         'post_title'   => $title,
         'post_content' => '',
@@ -168,7 +176,24 @@ $t->check(strpos($big, '+ 5 more on the RSVP page') !== false, 'and points to th
 $rsvp = Azure_Event_Rsvp::get_instance();
 Rsvp_State::$can = false;
 $rsvp->register_dashboard_widget();
-$t->check(!isset(Rsvp_State::$widgets['azure_event_rsvps']), 'no widget without the PTA Tools capability');
+$t->check(!isset(Rsvp_State::$widgets['azure_event_rsvps']), 'no widget without RSVP access');
+$carnival->post_author = 17;
+$bulbs->post_author = 18;
+$old->post_author = 17;
+WP_Shim::$post_meta[204]['_outlook_event_id'] = 'synced';
+Rsvp_State::$caps = array('access_pta_tools', 'pta_rsvp_export');
+$t->equals(array(), Azure_Event_Rsvp::rsvp_events(), 'export alone grants no event list');
+$t->check(!Azure_Event_Rsvp::can_export_event(200), 'export needs assigned view access too');
+Rsvp_State::$caps = array('pta_rsvp_assigned');
+$t->equals(array(200, 202), array_column(Azure_Event_Rsvp::rsvp_events(), 'ID'), 'only local authors and explicit assignments; sync author is not organizer');
+$cards = Azure_Event_Rsvp::dashboard_cards(array($carnival, $bulbs, $old), $now);
+$t->equals(array(200), array_column($cards['upcoming'], 'id'), 'explicit card inputs are scoped too');
+$t->equals(array(), $cards['past'], 'unassigned past events are also excluded');
+$t->equals('', $cards['upcoming'][0]['export_url'], 'no export link without an export grant');
+$t->equals('', $cards['upcoming'][0]['edit_url'], 'RSVP access does not imply event edit');
+Rsvp_State::$caps[] = 'pta_rsvp_export';
+$t->check(Azure_Event_Rsvp::can_export_event(202) && !Azure_Event_Rsvp::can_export_event(201), 'export remains assigned only');
+$t->check(!Azure_Event_Rsvp::can_export_event(999), 'missing events fail closed');
 Rsvp_State::$can = true;
 $rsvp->register_dashboard_widget();
 $t->equals('Event RSVPs', Rsvp_State::$widgets['azure_event_rsvps'] ?? null, 'the widget is registered for admins');

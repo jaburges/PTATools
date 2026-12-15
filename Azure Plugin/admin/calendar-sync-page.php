@@ -19,6 +19,9 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+if (!current_user_can('manage_options')) {
+    wp_die(esc_html__('Only administrators can change Calendar settings.', 'azure-plugin'), 403);
+}
 
 global $wpdb;
 
@@ -30,7 +33,7 @@ $calendar_mailboxes    = class_exists('Azure_Calendar_Connections')
     ? Azure_Calendar_Connections::mailboxes()
     : array_filter(array((string) ($settings['calendar_embed_mailbox_email'] ?? '')));
 $calendar_mailbox      = $calendar_mailboxes[0] ?? '';
-// Sync reads through the one shared sign-in (Calendar → Series).
+// Sync reads through the one shared sign-in in Calendar settings.
 $calendar_authenticated = class_exists('Azure_Calendar_Series_Auth') && Azure_Calendar_Series_Auth::is_ready() && !empty($calendar_mailboxes);
 
 $mapping_manager  = class_exists('Azure_Calendar_Mapping_Manager') ? new Azure_Calendar_Mapping_Manager() : null;
@@ -64,7 +67,7 @@ $last_sync = $mappings_table
     ? (string) $wpdb->get_var("SELECT MAX(last_sync) FROM {$mappings_table}")
     : '';
 
-$config_url = admin_url('admin.php?page=azure-plugin-system&tab=config');
+$config_url = admin_url('admin.php?page=azure-plugin-calendar&tab=settings');
 
 $frequency_labels = array(
     '15min'      => __('Every 15 min', 'azure-plugin'),
@@ -162,12 +165,9 @@ $frequency_labels = array(
         <div class="notice notice-warning inline" style="padding:14px 16px;">
             <p>
                 <strong><?php esc_html_e('Microsoft sign-in required.', 'azure-plugin'); ?></strong><br>
-                <?php esc_html_e('Calendar Sync reads through the one shared Microsoft sign-in (connected by an administrator on Calendar → Series) and needs at least one shared mailbox on the Config tab. Scheduled syncs are paused until both are in place; nothing is deleted meanwhile.', 'azure-plugin'); ?>
-                <a class="button button-primary" style="margin-left:8px;" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=series')); ?>">
-                    <?php esc_html_e('Open Calendar → Series', 'azure-plugin'); ?>
-                </a>
-                <a class="button" style="margin-left:4px;" href="<?php echo esc_url($config_url); ?>">
-                    <?php esc_html_e('Shared mailboxes', 'azure-plugin'); ?>
+                <?php esc_html_e('Scheduled syncs are paused until Microsoft is connected and at least one shared mailbox is listed. No events are deleted while sync is paused.', 'azure-plugin'); ?>
+                <a class="button button-primary" style="margin-left:8px;" href="<?php echo esc_url($config_url); ?>">
+                    <?php esc_html_e('Connection & defaults', 'azure-plugin'); ?>
                 </a>
             </p>
         </div>
@@ -352,7 +352,7 @@ $frequency_labels = array(
             <?php esc_html_e('School district calendar', 'azure-plugin'); ?>
         </h2>
         <?php
-        $district_notice = class_exists('Azure_Calendar_Series_Admin') ? Azure_Calendar_Series_Admin::take_notice() : null;
+        $district_notice = class_exists('Azure_Calendar_Series_Admin') ? Azure_Calendar_Series_Admin::take_notice(true) : null;
         $district_url = class_exists('Azure_Calendar_District_Feed') ? Azure_Calendar_District_Feed::url() : '';
         ?>
         <?php if ($district_notice): ?>

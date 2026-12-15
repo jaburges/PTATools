@@ -6,6 +6,9 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+if (!current_user_can('manage_options')) {
+    wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+}
 
 // Handle settings save
 if (isset($_POST['save_newsletter_settings']) && wp_verify_nonce($_POST['_wpnonce'], 'newsletter_settings')) {
@@ -1082,7 +1085,7 @@ jQuery(document).ready(function($) {
         
         $.post(ajaxurl, {
             action: 'azure_newsletter_create_tables',
-            nonce: '<?php echo wp_create_nonce('azure_newsletter_nonce'); ?>'
+            nonce: '<?php echo wp_create_nonce('azure_newsletter_create_tables'); ?>'
         }).done(function(response) {
             btn.prop('disabled', false);
             if (response.success) {

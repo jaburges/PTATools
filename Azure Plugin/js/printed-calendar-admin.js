@@ -22,6 +22,7 @@
     var iframe = document.getElementById('pta-print-iframe');
     var $cap = $('#pta-print-cap');
     var $status = $('#pta-print-save-status');
+    var editingDefaults = !!document.getElementById('pta-print-details');
 
     var working = {};
     var showHeader = true;
@@ -91,7 +92,9 @@
         }
 
         var link = working.link || working.live_link || '';
-        $('#pta-print-qr-hint').text($qr.is(':checked') && !link ? cfg.strings.noLink : '');
+        $('#pta-print-qr-hint').text($qr.is(':checked') && !link
+            ? (editingDefaults ? cfg.strings.noLink : 'No live calendar link is available for this QR code.')
+            : '');
     }
 
     function posterUrl(extra) {
@@ -105,10 +108,12 @@
             header: showHeader ? '1' : '0',
             qr: $qr.is(':checked') ? '1' : '0'
         };
-        params['s[header_id]'] = working.header_id || 0;
-        FIELDS.forEach(function (key) {
-            params['s[' + key + ']'] = working[key] || '';
-        });
+        if (editingDefaults) {
+            params['s[header_id]'] = working.header_id || 0;
+            FIELDS.forEach(function (key) {
+                params['s[' + key + ']'] = working[key] || '';
+            });
+        }
         return cfg.posterUrl + '?' + $.param($.extend(params, extra || {}));
     }
 
@@ -215,6 +220,9 @@
     });
 
     $('#pta-print-save').on('click', function () {
+        if (!editingDefaults || !cfg.saveNonce) {
+            return;
+        }
         var $btn = $(this).prop('disabled', true);
         var calendarId = $calendar.val();
         var data = {

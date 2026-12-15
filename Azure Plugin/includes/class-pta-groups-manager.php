@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-pta-roster-access.php';
+
 class Azure_PTA_Groups_Manager {
     
     private $credentials;
@@ -312,6 +314,7 @@ class Azure_PTA_Groups_Manager {
      * Create group mapping between role/department and O365 group
      */
     public function create_group_mapping($target_type, $target_id, $o365_group_id, $is_required = true, $label = null) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
         $table = Azure_PTA_Database::get_table_name('group_mappings');
         
@@ -360,6 +363,7 @@ class Azure_PTA_Groups_Manager {
         
         if ($result) {
             $mapping_id = $wpdb->insert_id;
+            do_action('pta_assignments_changed');
             
             // Log the mapping creation
             Azure_PTA_Database::log_audit(
@@ -390,6 +394,7 @@ class Azure_PTA_Groups_Manager {
      * Delete group mapping
      */
     public function delete_group_mapping($mapping_id) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
         $table = Azure_PTA_Database::get_table_name('group_mappings');
         
@@ -413,6 +418,7 @@ class Azure_PTA_Groups_Manager {
         );
         
         if ($result) {
+            do_action('pta_assignments_changed');
             // Log the mapping deletion
             Azure_PTA_Database::log_audit(
                 'group_mapping',
@@ -800,9 +806,7 @@ class Azure_PTA_Groups_Manager {
      * AJAX Handlers
      */
     public function ajax_sync_o365_groups() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             $groups = $this->fetch_o365_groups();
@@ -822,18 +826,14 @@ class Azure_PTA_Groups_Manager {
     }
     
     public function ajax_get_o365_groups() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $groups = $this->get_stored_o365_groups();
         wp_send_json_success($groups);
     }
     
     public function ajax_create_group_mapping() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $target_type = sanitize_text_field($_POST['target_type']);
         $target_id = intval($_POST['target_id']);
@@ -853,9 +853,7 @@ class Azure_PTA_Groups_Manager {
     }
     
     public function ajax_delete_group_mapping() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $mapping_id = intval($_POST['mapping_id']);
         
@@ -868,9 +866,7 @@ class Azure_PTA_Groups_Manager {
     }
     
     public function ajax_get_department_group_mapping() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
 
         $dept_id = intval($_POST['dept_id'] ?? 0);
         if (!$dept_id) {
@@ -888,9 +884,7 @@ class Azure_PTA_Groups_Manager {
      * Removes any existing department mapping before creating the new one.
      */
     public function ajax_set_department_group() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
 
         $dept_id = intval($_POST['dept_id'] ?? 0);
         $o365_group_id = sanitize_text_field($_POST['o365_group_id'] ?? '');
@@ -917,9 +911,7 @@ class Azure_PTA_Groups_Manager {
     }
 
     public function ajax_get_role_group_mapping() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
 
         $role_id = intval($_POST['role_id'] ?? 0);
         if (!$role_id) {
@@ -947,9 +939,7 @@ class Azure_PTA_Groups_Manager {
      * removal is per-mapping via pta_delete_group_mapping.
      */
     public function ajax_set_role_group() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
 
         $role_id = intval($_POST['role_id'] ?? 0);
         $o365_group_id = sanitize_text_field($_POST['o365_group_id'] ?? '');
@@ -972,9 +962,7 @@ class Azure_PTA_Groups_Manager {
     }
 
     public function ajax_sync_user_group_memberships() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_id = intval($_POST['user_id']);
         
@@ -987,9 +975,7 @@ class Azure_PTA_Groups_Manager {
     }
     
     public function ajax_test_group_access() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             $access_token = $this->get_access_token();
@@ -1028,9 +1014,7 @@ class Azure_PTA_Groups_Manager {
     }
     
     public function ajax_get_unmapped_groups() {
-        if (!current_user_can('manage_options') || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             $unmapped_groups = $this->get_unmapped_groups();

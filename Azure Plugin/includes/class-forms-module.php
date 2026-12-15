@@ -62,12 +62,50 @@ class Azure_Forms_Module {
             }
             add_action('admin_post_azure_forms_export', array($this, 'export_csv'));
             add_action('admin_post_azure_forms_settings', array($this, 'save_global_settings'));
+            add_action('admin_post_azure_forms_reviewers', array($this, 'save_reviewers'));
             add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_assets'));
         }
     }
 
-    public static function admin_cap() {
-        return class_exists('Azure_Admin_Menu_Customizer') ? Azure_Admin_Menu_Customizer::CAP : 'manage_options';
+    public static function can_design() {
+        return current_user_can('manage_options') || current_user_can('pta_forms_design');
+    }
+
+    // Keep assignments outside the designer's settings and duplicated forms.
+    public static function reviewers($form_id) {
+        return (array) get_option('azure_forms_reviewers_' . (int) $form_id, array());
+    }
+
+    public static function can_review($form_id) {
+        return current_user_can('manage_options') || (
+            (int) $form_id > 0 && current_user_can('pta_forms_responses')
+            && (in_array(get_current_user_id(), self::reviewers($form_id), true)
+                || (class_exists('Azure_PTA_Access') && Azure_PTA_Access::assigned_record(
+                    get_current_user_id(), 'pta_forms_responses', 'form', $form_id
+                )))
+        );
+    }
+
+    public function save_reviewers() {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+        }
+        $id = (int) ($_POST['form_id'] ?? 0);
+        check_admin_referer('azure_forms_reviewers_' . $id);
+        if (!$this->get_form($id) || !isset($_POST['reviewers']) || !is_string($_POST['reviewers'])) {
+            wp_die(esc_html__('Invalid assignment.', 'azure-plugin'), 400);
+        }
+        $ids = array();
+        foreach (preg_split('/[\s,;]+/', wp_unslash($_POST['reviewers']), -1, PREG_SPLIT_NO_EMPTY) as $email) {
+            $user = get_user_by('email', $email);
+            if (!$user) {
+                wp_die(esc_html(sprintf(__('No account found for %s. Assignments unchanged.', 'azure-plugin'), $email)), 400);
+            }
+            $ids[] = (int) $user->ID;
+        }
+        update_option('azure_forms_reviewers_' . $id, array_values(array_unique($ids)), false);
+        wp_safe_redirect(admin_url('admin.php?page=azure-plugin-forms&tab=entries&form=' . $id));
+        exit;
     }
 
     private static function forms_table() {
@@ -148,7 +186,7 @@ class Azure_Forms_Module {
     }
 
     public function save_global_settings() {
-        if (!current_user_can(self::admin_cap())) {
+        if (!current_user_can('manage_options')) {
             wp_die(esc_html__('You do not have permission to change form settings.', 'azure-plugin'), 403);
         }
         check_admin_referer('azure_forms_settings');
@@ -387,6 +425,7 @@ class Azure_Forms_Module {
         $id = (int) $id;
         $wpdb->delete(self::entries_table(), array('form_id' => $id));
         $wpdb->delete(self::forms_table(), array('id' => $id));
+        delete_option('azure_forms_reviewers_' . $id);
         if (self::notify_available() && $id > 0) {
             $wpdb->delete(Azure_Order_Rules_Module::table_name(), array(
                 'trigger_type'  => Azure_Order_Rules_Module::TRIGGER_FORM_SUBMITTED,
@@ -417,7 +456,7 @@ class Azure_Forms_Module {
      * @param string     $theme_slug Overrides the form's default theme.
      */
     public function render_form($form, $theme_slug = '') {
-        $is_editor = current_user_can(self::admin_cap());
+        $is_editor = self::can_design();
 
         if (!$form) {
             return $is_editor ? $this->editor_notice(__('This form could not be found. Check the id in the [pta_form] shortcode.', 'azure-plugin')) : '';
@@ -707,7 +746,7 @@ class Azure_Forms_Module {
             return $this->fail('not_found', 404);
         }
         $user_id = get_current_user_id();
-        $is_editor = $user_id && current_user_can(self::admin_cap());
+        $is_editor = $user_id && self::can_design();
         if (!self::is_accepting($form) && !$is_editor) {
             return $this->fail('closed', 410);
         }
@@ -950,7 +989,7 @@ class Azure_Forms_Module {
     }
 
     public function export_csv() {
-        if (!current_user_can(self::admin_cap())) {
+        if (!current_user_can('manage_options')) {
             wp_die(esc_html__('You do not have permission to export entries.', 'azure-plugin'), 403);
         }
         check_admin_referer('azure_forms_export');
@@ -974,8 +1013,8 @@ class Azure_Forms_Module {
 
     // ─── Admin AJAX ───────────────────────────────────────────────────
 
-    private function require_admin_ajax() {
-        if (!current_user_can(self::admin_cap())) {
+    private function require_admin_ajax($cap = 'pta_forms_design') {
+        if (!current_user_can('manage_options') && !current_user_can($cap)) {
             wp_send_json_error(array('message' => __('You do not have permission to manage forms.', 'azure-plugin')), 403);
         }
         check_ajax_referer(self::AJAX_NONCE, 'nonce');
@@ -992,8 +1031,19 @@ class Azure_Forms_Module {
     public function ajax_save() {
         $this->require_admin_ajax();
         $id = isset($_POST['form_id']) ? (int) $_POST['form_id'] : 0;
+        $admin = current_user_can('manage_options');
+        $settings = self::json_param('settings');
+        $legacy_id = (int) ($_POST['legacy_forminator_id'] ?? 0);
+        if (!$admin) {
+            $existing = $id > 0 ? $this->get_form($id) : null;
+            $defaults = $existing['settings'] ?? self::default_settings();
+            foreach (array('registration', 'retention_days', 'turnstile') as $key) {
+                $settings[$key] = $defaults[$key];
+            }
+            $legacy_id = $existing['legacy_forminator_id'] ?? 0;
+        }
         $notify_to = null;
-        if (isset($_POST['notify_to']) && self::notify_available() && Azure_Order_Rules_Module::current_user_can_manage()) {
+        if ($admin && isset($_POST['notify_to']) && self::notify_available() && Azure_Order_Rules_Module::current_user_can_manage()) {
             $notify_to = (string) wp_unslash($_POST['notify_to']);
             $check = Azure_Order_Rules_Module::parse_recipients($notify_to, true);
             if (!empty($check['errors'])) {
@@ -1009,8 +1059,8 @@ class Azure_Forms_Module {
             'slug'                 => isset($_POST['slug']) ? wp_unslash($_POST['slug']) : '',
             'status'               => isset($_POST['status']) ? sanitize_key($_POST['status']) : 'draft',
             'schema'               => self::json_param('schema'),
-            'settings'             => self::json_param('settings'),
-            'legacy_forminator_id' => isset($_POST['legacy_forminator_id']) ? (int) $_POST['legacy_forminator_id'] : 0,
+            'settings'             => $settings,
+            'legacy_forminator_id' => $legacy_id,
         ));
         if (is_wp_error($result)) {
             wp_send_json_error(array('message' => $result->get_error_message()));
@@ -1047,11 +1097,12 @@ class Azure_Forms_Module {
      * @return array|null Null when rules are unavailable.
      */
     public static function notify_summary($form_id) {
-        return self::notify_available() ? Azure_Order_Rules_Module::form_notify_summary($form_id) : null;
+        return current_user_can('manage_options') && self::notify_available() ? Azure_Order_Rules_Module::form_notify_summary($form_id) : null;
     }
 
     public function ajax_delete() {
-        $this->require_admin_ajax();
+        // Deleting a form also deletes every response and its email rules.
+        $this->require_admin_ajax('manage_options');
         $this->delete_form(isset($_POST['form_id']) ? (int) $_POST['form_id'] : 0);
         wp_send_json_success();
     }
@@ -1061,6 +1112,9 @@ class Azure_Forms_Module {
         $form = $this->get_form(isset($_POST['form_id']) ? (int) $_POST['form_id'] : 0);
         if (!$form) {
             wp_send_json_error(array('message' => __('Form not found.', 'azure-plugin')));
+        }
+        if (!current_user_can('manage_options')) {
+            $form['settings']['registration'] = false;
         }
         $id = $this->save_form(0, array(
             'title'    => sprintf(__('%s (copy)', 'azure-plugin'), $form['title']),
@@ -1101,12 +1155,12 @@ class Azure_Forms_Module {
 
     public function ajax_entry() {
         global $wpdb;
-        $this->require_admin_ajax();
+        $this->require_admin_ajax('pta_forms_responses');
         $entry_id = isset($_POST['entry_id']) ? (int) $_POST['entry_id'] : 0;
         $op = isset($_POST['op']) ? sanitize_key($_POST['op']) : '';
         $entry = $this->get_entry($entry_id);
-        if (!$entry) {
-            wp_send_json_error(array('message' => __('Entry not found.', 'azure-plugin')));
+        if (!$entry || !self::can_review($entry['form_id']) || ($op !== 'read' && !current_user_can('manage_options'))) {
+            wp_send_json_error(array('message' => __('Permission denied.', 'azure-plugin')), 403);
         }
         switch ($op) {
             case 'read':

@@ -15,6 +15,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-pta-roster-access.php';
+
 class Azure_PTSA_REST_API {
 
     const NAMESPACE_V1 = 'ptsa/v1';
@@ -987,8 +989,10 @@ class Azure_PTSA_REST_API {
     }
 
     public function update_user(WP_REST_Request $req) {
-        if (!current_user_can('edit_users')) return $this->forbidden();
+        // This route replaces WordPress roles, including administrator.
+        if (!Azure_PTA_Roster_Access::can_manage() || !current_user_can('edit_users')) return $this->forbidden();
         $id = (int) $req['id'];
+        if (!current_user_can('promote_user', $id)) return $this->forbidden();
         $u = get_user_by('id', $id);
         if (!$u) return new WP_Error('ptsa_user_not_found', "User $id not found", array('status' => 404));
         $body = $req->get_json_params() ?: array();
@@ -1077,9 +1081,13 @@ class Azure_PTSA_REST_API {
     }
 
     public function get_pta_roles_org(WP_REST_Request $req) {
-        if (!current_user_can('list_users')) return $this->forbidden();
+        $manager_access = Azure_PTA_Roster_Access::can_manage();
+        if (!$manager_access && !current_user_can('pta_directory_view')) return $this->forbidden();
         $manager = $this->pta_manager();
         if (!$manager) return new WP_Error('ptsa_pta_manager_missing', 'PTA roles manager is unavailable.', array('status' => 500));
+        if (!$manager_access) {
+            return rest_ensure_response(array('departments' => $manager->get_directory(), 'users' => array()));
+        }
 
         $departments = $manager->get_departments(true);
         $users = array();
@@ -1113,7 +1121,7 @@ class Azure_PTSA_REST_API {
                     'max_occupants'  => $max,
                     'assigned_count' => $assigned,
                     'vacancy_count'  => max(0, $max - $assigned),
-                    'status'         => (string) ($role->status ?? ''),
+                    'status'         => (string) ($role->status['status'] ?? $role->status ?? ''),
                     'assignments'    => $assignments,
                 );
             }
@@ -1139,7 +1147,7 @@ class Azure_PTSA_REST_API {
     }
 
     public function create_pta_role_assignment(WP_REST_Request $req) {
-        if (!current_user_can('edit_users')) return $this->forbidden();
+        if (!Azure_PTA_Roster_Access::can_manage()) return $this->forbidden();
         $manager = $this->pta_manager();
         if (!$manager) return new WP_Error('ptsa_pta_manager_missing', 'PTA roles manager is unavailable.', array('status' => 500));
         $body = $req->get_json_params() ?: array();
@@ -1158,7 +1166,7 @@ class Azure_PTSA_REST_API {
     }
 
     public function delete_pta_role_assignment(WP_REST_Request $req) {
-        if (!current_user_can('edit_users')) return $this->forbidden();
+        if (!Azure_PTA_Roster_Access::can_manage()) return $this->forbidden();
         $manager = $this->pta_manager();
         if (!$manager) return new WP_Error('ptsa_pta_manager_missing', 'PTA roles manager is unavailable.', array('status' => 500));
         $assignment = $this->pta_assignment_by_id((int) $req['id']);
@@ -1174,6 +1182,7 @@ class Azure_PTSA_REST_API {
     }
 
     private function pta_manager() {
+        if (!class_exists('Azure_PTA_Database')) return null;
         if (!class_exists('Azure_PTA_Manager')) {
             $path = AZURE_PLUGIN_PATH . 'includes/class-pta-manager.php';
             if (file_exists($path)) require_once $path;

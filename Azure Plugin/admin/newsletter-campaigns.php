@@ -21,11 +21,11 @@ if (!$table_exists) {
 }
 
 // Handle single-row actions
-if (isset($_GET['action']) && isset($_GET['id'])) {
+if ($can_draft && isset($_GET['action']) && isset($_GET['id'])) {
     $action = sanitize_key($_GET['action']);
     $id = intval($_GET['id']);
     
-    if ($action === 'delete' && wp_verify_nonce($_GET['_wpnonce'] ?? '', 'delete_' . $id)) {
+    if ($admin && $action === 'delete' && wp_verify_nonce($_GET['_wpnonce'] ?? '', 'delete_' . $id)) {
         $wpdb->delete($newsletters_table, array('id' => $id), array('%d'));
         echo '<div class="notice notice-success is-dismissible"><p>' . __('Campaign deleted.', 'azure-plugin') . '</p></div>';
     } elseif ($action === 'duplicate' && wp_verify_nonce($_GET['_wpnonce'] ?? '', 'duplicate_' . $id)) {
@@ -43,7 +43,7 @@ if (isset($_GET['action']) && isset($_GET['id'])) {
 }
 
 // Handle bulk actions
-if (isset($_POST['action']) && isset($_POST['newsletter_ids'])) {
+if ($can_draft && isset($_POST['action']) && isset($_POST['newsletter_ids'])) {
     if (wp_verify_nonce($_POST['_wpnonce'] ?? '', 'bulk_newsletters')) {
         // array_map() on a non-array is a TypeError on PHP 8, and an empty id
         // list would render `IN ()`, which is a SQL syntax error.
@@ -53,6 +53,9 @@ if (isset($_POST['action']) && isset($_POST['newsletter_ids'])) {
         ));
         switch ($ids ? $_POST['action'] : '') {
             case 'delete':
+                if (!$admin) {
+                    wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+                }
                 $wpdb->query("DELETE FROM {$newsletters_table} WHERE id IN (" . implode(',', $ids) . ")");
                 echo '<div class="notice notice-success"><p>' . __('Selected campaigns deleted.', 'azure-plugin') . '</p></div>';
                 break;
@@ -175,39 +178,47 @@ $status_counts = $wpdb->get_results("
     <div class="empty-state">
         <span class="dashicons dashicons-email-alt"></span>
         <h3><?php _e('No campaigns yet', 'azure-plugin'); ?></h3>
+        <?php if ($can_draft): ?>
         <p><?php _e('Create your first newsletter campaign to get started.', 'azure-plugin'); ?></p>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new'); ?>" class="button button-primary button-hero">
             <?php _e('Create Your First Campaign', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
     </div>
     <?php else: ?>
     
     <form method="post">
+        <?php if ($can_draft): ?>
         <?php wp_nonce_field('bulk_newsletters'); ?>
         
         <div class="tablenav top">
             <div class="alignleft actions bulkactions">
                 <select name="action" id="bulk-action-selector">
                     <option value=""><?php _e('Bulk Actions', 'azure-plugin'); ?></option>
-                    <option value="delete"><?php _e('Delete', 'azure-plugin'); ?></option>
+                    <?php if ($admin): ?><option value="delete"><?php _e('Delete', 'azure-plugin'); ?></option><?php endif; ?>
                     <option value="duplicate"><?php _e('Duplicate', 'azure-plugin'); ?></option>
                 </select>
                 <button type="submit" class="button"><?php _e('Apply', 'azure-plugin'); ?></button>
             </div>
         </div>
+        <?php endif; ?>
         
         <table class="wp-list-table widefat fixed striped campaigns-table">
             <thead>
                 <tr>
+                    <?php if ($can_draft): ?>
                     <td class="manage-column column-cb check-column">
                         <input type="checkbox" id="cb-select-all">
                     </td>
+                    <?php endif; ?>
                     <th class="column-name"><?php _e('Name', 'azure-plugin'); ?></th>
                     <th class="column-subject"><?php _e('Subject', 'azure-plugin'); ?></th>
                     <th class="column-status"><?php _e('Status', 'azure-plugin'); ?></th>
                     <th class="column-sent"><?php _e('Sent', 'azure-plugin'); ?></th>
+                    <?php if ($can_templates): ?>
                     <th class="column-opens"><?php _e('Opens', 'azure-plugin'); ?></th>
                     <th class="column-clicks"><?php _e('Clicks', 'azure-plugin'); ?></th>
+                    <?php endif; ?>
                     <th class="column-date"><?php _e('Date', 'azure-plugin'); ?></th>
                 </tr>
             </thead>
@@ -228,7 +239,10 @@ $status_counts = $wpdb->get_results("
                 
                 // Use queue sent count as primary (most reliable)
                 $sent_count = intval($queue_stats->sent ?? 0);
+                $editable = $can_draft && ($can_send || ($campaign->status === 'draft'
+                    && !$campaign->scheduled_at && !$campaign->sent_at && empty($queue_stats->total)));
                 
+                if ($can_templates):
                 // Get engagement stats (opens/clicks from stats table - populated by webhooks)
                 $open_count = $wpdb->get_var($wpdb->prepare(
                     "SELECT COUNT(DISTINCT email) FROM {$stats_table} WHERE newsletter_id = %d AND event_type = 'opened'",
@@ -249,16 +263,23 @@ $status_counts = $wpdb->get_results("
                 
                 $open_rate = $sent_count > 0 ? round(($open_count / $sent_count) * 100, 1) : 0;
                 $click_rate = $sent_count > 0 ? round(($click_count / $sent_count) * 100, 1) : 0;
+                endif;
                 ?>
                 <tr>
+                    <?php if ($can_draft): ?>
                     <th scope="row" class="check-column">
                         <input type="checkbox" name="newsletter_ids[]" value="<?php echo $campaign->id; ?>">
                     </th>
+                    <?php endif; ?>
                     <td class="column-name">
                         <strong>
+                            <?php if ($editable): ?>
                             <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new&id=' . $campaign->id); ?>">
                                 <?php echo esc_html($campaign->name); ?>
                             </a>
+                            <?php else: ?>
+                                <?php echo esc_html($campaign->name); ?>
+                            <?php endif; ?>
                         </strong>
                         <div class="row-actions">
                             <span class="quick-view">
@@ -266,20 +287,24 @@ $status_counts = $wpdb->get_results("
                                    data-id="<?php echo $campaign->id; ?>" 
                                    data-name="<?php echo esc_attr($campaign->name); ?>"
                                    data-subject="<?php echo esc_attr($campaign->subject); ?>">
-                                    <?php _e('Quick View', 'azure-plugin'); ?>
+                                    <?php echo !$can_draft && $campaign->status === 'draft' ? esc_html__('Review and send', 'azure-plugin') : esc_html__('Quick View', 'azure-plugin'); ?>
                                 </a> |
                             </span>
+                            <?php if ($editable): ?>
                             <span class="edit">
                                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new&id=' . $campaign->id); ?>">
                                     <?php _e('Edit', 'azure-plugin'); ?>
                                 </a> |
                             </span>
+                            <?php endif; ?>
+                            <?php if ($can_draft): ?>
                             <span class="duplicate">
                                 <a href="<?php echo wp_nonce_url(admin_url('admin.php?page=azure-plugin-newsletter&tab=campaigns&action=duplicate&id=' . $campaign->id), 'duplicate_' . $campaign->id); ?>">
                                     <?php _e('Duplicate', 'azure-plugin'); ?>
                                 </a> |
                             </span>
-                            <?php if (Azure_Newsletter_Module::campaign_can_delete($campaign->status)): ?>
+                            <?php endif; ?>
+                            <?php if ($admin && Azure_Newsletter_Module::campaign_can_delete($campaign->status)): ?>
                             <span class="delete">
                                 <a href="<?php echo wp_nonce_url(admin_url('admin.php?page=azure-plugin-newsletter&tab=campaigns&action=delete&id=' . $campaign->id), 'delete_' . $campaign->id); ?>" 
                                    class="submitdelete" onclick="return confirm('<?php echo esc_js(($campaign->status === 'sent' || $campaign->status === 'scheduled') ? __('This campaign was already sent or scheduled. Delete it from the list?', 'azure-plugin') : __('Are you sure?', 'azure-plugin')); ?>')">
@@ -287,11 +312,13 @@ $status_counts = $wpdb->get_results("
                                 </a> |
                             </span>
                             <?php endif; ?>
+                            <?php if ($can_templates): ?>
                             <span class="view">
                                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=statistics&campaign=' . $campaign->id); ?>">
                                     <?php _e('View Stats', 'azure-plugin'); ?>
                                 </a>
                             </span>
+                            <?php endif; ?>
                         </div>
                     </td>
                     <td class="column-subject"><?php echo esc_html($campaign->subject); ?></td>
@@ -328,6 +355,7 @@ $status_counts = $wpdb->get_results("
                         <?php endif; ?>
                     </td>
                     <td class="column-sent"><?php echo number_format($sent_count); ?></td>
+                    <?php if ($can_templates): ?>
                     <td class="column-opens">
                         <?php if ($sent_count > 0): ?>
                         <?php echo number_format($open_count); ?> <small>(<?php echo $open_rate; ?>%)</small>
@@ -342,6 +370,7 @@ $status_counts = $wpdb->get_results("
                         -
                         <?php endif; ?>
                     </td>
+                    <?php endif; ?>
                     <td class="column-date">
                         <?php 
                         if ($campaign->sent_at) {
@@ -494,11 +523,20 @@ $status_counts = $wpdb->get_results("
                     <span class="spinner is-active" style="float:none;"></span>
                     <p><?php _e('Loading preview...', 'azure-plugin'); ?></p>
                 </div>
-                <iframe id="preview-iframe" style="width:100%;height:100%;border:none;display:none;"></iframe>
+                <iframe id="preview-iframe" sandbox="allow-same-origin" style="width:100%;height:100%;border:none;display:none;"></iframe>
             </div>
         </div>
         <div class="newsletter-modal-footer">
-            <a href="#" id="modal-edit-btn" class="button button-primary"><?php _e('Edit', 'azure-plugin'); ?></a>
+            <?php if ($can_draft): ?>
+                <a href="#" id="modal-edit-btn" class="button button-primary"><?php _e('Edit', 'azure-plugin'); ?></a>
+            <?php elseif ($can_send): ?>
+                <form id="reviewed-send" hidden>
+                    <label><?php esc_html_e('Pacific time (blank sends now)', 'azure-plugin'); ?>
+                        <input type="datetime-local" name="when">
+                    </label>
+                    <button class="button button-primary"><?php esc_html_e('Send or schedule', 'azure-plugin'); ?></button>
+                </form>
+            <?php endif; ?>
             <button type="button" class="button close-modal"><?php _e('Close', 'azure-plugin'); ?></button>
         </div>
     </div>
@@ -683,6 +721,30 @@ jQuery(document).ready(function($) {
         $('input[name="newsletter_ids[]"]').prop('checked', $(this).is(':checked'));
     });
     
+    $('#reviewed-send').on('submit', function(e) {
+        e.preventDefault();
+        var form = $(this), when = form.find('input').val().split('T');
+        if (!confirm(when[0] ? 'Schedule this saved newsletter?' : 'Send this saved newsletter now?')) return;
+        form.find('button').prop('disabled', true);
+        $.post(ajaxurl, {
+            action: 'azure_newsletter_save',
+            nonce: '<?php echo wp_create_nonce('azure_newsletter_nonce'); ?>',
+            newsletter_id: form.data('id'),
+            revision: form.data('revision'),
+            send_option: when[0] ? 'schedule' : 'now',
+            schedule_date: when[0],
+            schedule_time: when[1]
+        }).done(function(r) {
+            if (!r.success) return alert(r.data);
+            alert('Queued: ' + r.data.queued + '\n' + r.data.errors.join('\n'));
+            window.location.reload();
+        }).fail(function() {
+            alert('Could not confirm delivery. Check the queue before retrying.');
+        }).always(function() {
+            form.find('button').prop('disabled', false);
+        });
+    });
+
     // Quick View Modal
     $('.quick-view-link').on('click', function(e) {
         e.preventDefault();
@@ -692,7 +754,10 @@ jQuery(document).ready(function($) {
         
         $('#modal-title').text(name || 'Newsletter Preview');
         $('#modal-subject-text').text(subject);
-        $('#modal-edit-btn').attr('href', '<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new&id='); ?>' + id);
+        $('#modal-edit-btn').toggle($(this).closest('tr').find('.edit').length > 0)
+            .attr('href', '<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new&id='); ?>' + id);
+        $('#reviewed-send').prop('hidden', true).data('id', id).find('input').val('');
+        $('#quick-view-modal').data('id', id);
         
         // Reset modal state
         $('#modal-loading').show();
@@ -713,10 +778,14 @@ jQuery(document).ready(function($) {
             nonce: '<?php echo wp_create_nonce('azure_newsletter_nonce'); ?>',
             newsletter_id: id
         }, function(response) {
+            if ($('#quick-view-modal').data('id') !== id) return;
             $('#modal-loading').hide();
             
             if (response.success) {
                 var data = response.data;
+                $('#reviewed-send').data('revision', data.revision).prop('hidden', !data.revision);
+                $('#modal-title').text(data.name);
+                $('#modal-subject-text').text(data.subject);
                 
                 // Update info panel
                 $('#modal-status-text').html('<span class="status-badge-modal status-' + data.status + '">' + data.status.charAt(0).toUpperCase() + data.status.slice(1) + '</span>');
@@ -728,7 +797,7 @@ jQuery(document).ready(function($) {
                     recipientsHtml += '<div class="recipient-item"><span class="recipient-count">' + data.recipients.total + '</span> recipients</div>';
                     if (data.recipients.lists && data.recipients.lists.length > 0) {
                         data.recipients.lists.forEach(function(list) {
-                            recipientsHtml += '<div class="recipient-item">• ' + list.name + ' (' + list.count + ')</div>';
+                            recipientsHtml += '<div class="recipient-item">• ' + $('<span>').text(list.name).html() + ' (' + list.count + ')</div>';
                         });
                     }
                 } else {
@@ -777,6 +846,7 @@ jQuery(document).ready(function($) {
                 iframe.contentWindow.document.close();
             }
         }).fail(function() {
+            if ($('#quick-view-modal').data('id') !== id) return;
             $('#modal-loading').hide();
             $('#preview-iframe').show();
             var iframe = $('#preview-iframe')[0];

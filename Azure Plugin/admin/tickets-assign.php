@@ -13,22 +13,33 @@ if (!class_exists('WooCommerce') || !class_exists('Azure_Tickets_Assign')) {
     return;
 }
 
-$can_edit = current_user_can('manage_woocommerce');
+$full_orders = Azure_Tickets_Module::can_manage_sales();
+if (!$full_orders && !current_user_can('pta_ticket_seats')) {
+    wp_die(esc_html__('You cannot assign seats.', 'azure-plugin'), 403);
+}
 $performances = array();
 foreach ((array) wc_get_products(array('type' => 'ticket', 'status' => array('publish', 'private', 'draft'), 'limit' => 200)) as $p) {
     if (!Azure_Tickets_Config::vip_products($p->get_id())) {
         continue;
     }
     foreach (Azure_Tickets_Config::performances($p->get_id()) as $pid) {
+        if (!Azure_Tickets_Module::can_manage_seats($pid)) {
+            continue;
+        }
         $performance = $pid === $p->get_id() ? $p : wc_get_product($pid);
         $ts = Azure_Tickets_Config::event_ts($pid);
         $performances[$pid] = ($performance ? $performance->get_name() : $p->get_name()) . ($ts ? ' — ' . wp_date('D j M, g:ia', $ts) : '');
     }
 }
 $product_id = isset($_GET['product']) ? absint($_GET['product']) : 0;
+if (!$full_orders && (($product_id && !isset($performances[$product_id])) || isset($_POST['pta_assign_test']) || isset($_POST['pta_assign_email']))) {
+    // Ticket email is for the whole order, which can span multiple events.
+    wp_die(esc_html__('You cannot perform this order action.', 'azure-plugin'), 403);
+}
 if (!isset($performances[$product_id])) {
     $product_id = $performances ? (int) array_key_first($performances) : 0;
 }
+$can_edit = $product_id && Azure_Tickets_Module::can_manage_seats($product_id);
 
 $notice = null;
 $unsaved = array();
@@ -117,12 +128,12 @@ foreach ($orders as $oid => $qty) {
 <div class="pta-assign">
     <h2><?php esc_html_e('Assign cast & crew seats', 'azure-plugin'); ?></h2>
     <p class="description">
-        <?php esc_html_e('Families buy the hidden cast & crew product without choosing a seat. Paste the seats for each order below, one per line, e.g. "D4 Jane Smith". Saving updates the seat map straight away; tick "Email tickets" to send the family their seats and QR codes.', 'azure-plugin'); ?>
+        <?php esc_html_e('Paste the seats for each order below, one per line, e.g. "D4 Jane Smith". Saving updates the seat map straight away.', 'azure-plugin'); ?>
     </p>
 
     <?php if (!$performances): ?>
         <div class="notice notice-info inline"><p>
-            <?php esc_html_e('No performance has a cast & crew product yet. On the ticket product, open Seating → "Cast & crew (VIP) seat assignment" and choose the hidden product.', 'azure-plugin'); ?>
+            <?php esc_html_e('No performances are available to you for seat assignment.', 'azure-plugin'); ?>
         </p></div>
     </div>
     <?php return; endif; ?>
@@ -181,16 +192,16 @@ foreach ($orders as $oid => $qty) {
         <tbody>
         <?php foreach ($rows as $oid => $row): $o = $row['order']; $emailed = class_exists('Azure_Tickets_Generator') ? Azure_Tickets_Generator::emailed_at($o) : 0; ?>
             <tr>
-                <td><a href="<?php echo esc_url($o->get_edit_order_url()); ?>">#<?php echo esc_html($o->get_order_number()); ?></a></td>
-                <td><?php echo esc_html(trim($o->get_billing_first_name() . ' ' . $o->get_billing_last_name())); ?><br><small><?php echo esc_html($o->get_billing_email()); ?></small></td>
+                <td><?php if ($full_orders): ?><a href="<?php echo esc_url($o->get_edit_order_url()); ?>"><?php endif; ?>#<?php echo esc_html($o->get_order_number()); ?><?php if ($full_orders): ?></a><?php endif; ?></td>
+                <td><?php echo esc_html(trim($o->get_billing_first_name() . ' ' . $o->get_billing_last_name())); ?><?php if ($full_orders): ?><br><small><?php echo esc_html($o->get_billing_email()); ?></small><?php endif; ?></td>
                 <td>
                     <?php echo (int) count($row['assigned']); ?> / <?php echo (int) $row['qty']; ?>
-                    <?php if ($emailed): ?>
+                    <?php if ($full_orders && $emailed): ?>
                     <div class="pta-assign__sent is-sent" title="<?php echo esc_attr(wp_date('l j F Y, g:i a', $emailed)); ?>"><span class="dashicons dashicons-yes-alt"></span> <?php
                         /* translators: %s: date and time */
                         echo esc_html(sprintf(__('Emailed %s', 'azure-plugin'), wp_date('D j M, g:ia', $emailed)));
                     ?></div>
-                    <?php else: ?>
+                    <?php elseif ($full_orders): ?>
                     <div class="pta-assign__sent"><span class="dashicons dashicons-email"></span> <?php esc_html_e('Not emailed yet', 'azure-plugin'); ?></div>
                     <?php endif; ?>
                 </td>
@@ -200,9 +211,11 @@ foreach ($orders as $oid => $qty) {
                         <input type="hidden" name="pta_assign_order" value="<?php echo (int) $oid; ?>">
                         <textarea name="pta_assign_seats[<?php echo (int) $oid; ?>]" rows="<?php echo (int) max(2, $row['qty']); ?>" placeholder="D4 Jane Smith" <?php disabled(!$can_edit); ?>><?php echo esc_textarea($unsaved[$oid] ?? Azure_Tickets_Assign::as_text($row['assigned'])); ?></textarea>
                         <div class="pta-assign__actions">
-                            <label><input type="checkbox" name="pta_assign_email[<?php echo (int) $oid; ?>]" value="1"> <?php echo esc_html($emailed ? __('Email tickets again', 'azure-plugin') : __('Email tickets', 'azure-plugin')); ?></label>
+                            <?php if ($full_orders): ?>
+                                <label><input type="checkbox" name="pta_assign_email[<?php echo (int) $oid; ?>]" value="1"> <?php echo esc_html($emailed ? __('Email tickets again', 'azure-plugin') : __('Email tickets', 'azure-plugin')); ?></label>
+                            <?php endif; ?>
                             <span>
-                                <?php if ($row['assigned']): ?>
+                                <?php if ($full_orders && $row['assigned']): ?>
                                 <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin-ajax.php?action=azure_tickets_email_preview&order=' . (int) $oid), 'pta_ticket_email_preview')); ?>" target="_blank" rel="noopener"><?php esc_html_e('Preview email', 'azure-plugin'); ?></a>
                                 <button type="submit" name="pta_assign_test" value="1" class="button" <?php disabled(!$can_edit); ?>><?php esc_html_e('Send a test to me', 'azure-plugin'); ?></button>
                                 <?php endif; ?>

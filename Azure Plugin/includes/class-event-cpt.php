@@ -44,6 +44,29 @@ class Azure_Event_CPT {
     const POST_TYPE_VENUE     = 'pta_venue';
     const POST_TYPE_ORGANIZER = 'pta_organizer';
 
+    /**
+     * Record scope only; callers must also check the operation's primitive cap.
+     * A local event's author is a WP user. Outlook's sync account and a
+     * pta_organizer post ID are NOT organizer user IDs. A trusted assignment
+     * provider can map those events explicitly, separately for each operation.
+     */
+    public static function assigned_to_current_user($event_id, $operation) {
+        $event_id = (int) $event_id;
+        $user_id = (int) get_current_user_id();
+        if ($event_id <= 0 || $user_id <= 0) {
+            return false;
+        }
+        $event = get_post($event_id);
+        if (!$event || (int) ($event->ID ?? 0) !== $event_id || ($event->post_type ?? '') !== self::POST_TYPE_EVENT
+            || !in_array($event->post_status ?? '', array('publish', 'future', 'draft', 'private'), true)) {
+            return false;
+        }
+        $local_author = (int) ($event->post_author ?? 0) === $user_id
+            && !get_post_meta($event_id, '_outlook_event_id', true)
+            && !get_post_meta($event_id, '_outlook_calendar_id', true);
+        return true === apply_filters('pta_event_user_assigned', $local_author, $event_id, $user_id, $operation);
+    }
+
     // Internal taxonomy name for register_taxonomy(). The PUBLIC slug is
     // 'tribe_events_cat' (set in $rewrite['slug']) so existing category
     // URLs and term IDs survive the migration. This taxonomy attaches to

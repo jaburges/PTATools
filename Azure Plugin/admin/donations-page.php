@@ -6,9 +6,28 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/../includes/class-selling-access.php';
+if (!Azure_Selling_Access::tab_capability('donations')) {
+    wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+}
+if (current_user_can('manage_options') && class_exists('Azure_Home_Screen')) {
+    Azure_Home_Screen::render_module_switch('donations', __('Donation campaigns and giving levels.', 'azure-plugin'));
+}
+if (!class_exists('Azure_Donations_Module')) {
+    echo '<p>' . esc_html__('Donations are not enabled.', 'azure-plugin') . '</p>';
+    return;
+}
+
+$can_configure = Azure_Donations_Module::current_user_can_manage();
+$can_save_campaign = Azure_Donations_Module::can_save_campaign();
+$can_reconcile = Azure_Donations_Module::can_reconcile();
+$can_view_board = $can_configure || current_user_can('manage_woocommerce') || current_user_can('pta_donations_board');
+$campaigns = $can_save_campaign || $can_reconcile || current_user_can('manage_woocommerce')
+    ? Azure_Donations_Module::get_all_campaigns()
+    : Azure_Donations_Module::get_active_campaigns();
+$class_competitions = $can_view_board && class_exists('Azure_Class_Competitions') ? Azure_Class_Competitions::get_competitions() : array();
+if ($can_configure):
 $settings = Azure_Settings::get_all_settings();
-$module_enabled = !empty($settings['enable_donations']);
-$campaigns = Azure_Donations_Module::get_all_campaigns();
 $default_campaign = intval($settings['donations_default_campaign'] ?? 0);
 $enable_roundup = !empty($settings['donations_enable_roundup']);
 $enable_amounts = Azure_Donations_Module::amounts_enabled();
@@ -66,7 +85,7 @@ if (function_exists('wc_get_products')) {
         'order'   => 'ASC',
     ));
 }
-$class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Competitions::get_competitions() : array();
+endif;
 ?>
 
 <?php if (empty($GLOBALS['azure_tab_mode'])): ?>
@@ -76,12 +95,7 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
 
 <div class="azure-donations-page">
 
-    <?php
-    if (class_exists('Azure_Home_Screen')) {
-        Azure_Home_Screen::render_module_switch('donations', __('Donation campaigns and giving levels.', 'azure-plugin'));
-    }
-    ?>
-
+    <?php if ($can_configure): ?>
     <!-- Settings -->
     <div style="background:#fff; border:1px solid #ccd0d4; padding:20px; margin-bottom:20px; box-shadow:0 1px 1px rgba(0,0,0,.04);">
         <h2 style="margin:0 0 15px;"><span class="dashicons dashicons-admin-generic"></span> Donation Settings</h2>
@@ -266,13 +280,16 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
         <span id="donation-settings-result" style="display:none; margin-left:10px;"></span>
     </div>
 
+    <?php endif; ?>
     <!-- Campaigns -->
     <div style="background:#fff; border:1px solid #ccd0d4; padding:20px; margin-bottom:20px; box-shadow:0 1px 1px rgba(0,0,0,.04);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
             <h2 style="margin:0;"><span class="dashicons dashicons-megaphone"></span> Campaigns</h2>
+            <?php if ($can_save_campaign): ?>
             <button type="button" class="button button-primary add-campaign-btn">
                 <span class="dashicons dashicons-plus-alt" style="vertical-align:middle; line-height:1; margin-right:4px;"></span> New Campaign
             </button>
+            <?php endif; ?>
         </div>
 
         <?php if (empty($campaigns)): ?>
@@ -286,7 +303,7 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
                         <th>Goal</th>
                         <th>Raised</th>
                         <th>Progress</th>
-                        <th style="width:120px;">Actions</th>
+                        <?php if ($can_save_campaign): ?><th style="width:120px;">Actions</th><?php endif; ?>
                     </tr>
                 </thead>
                 <tbody>
@@ -316,14 +333,18 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
                                     —
                                 <?php endif; ?>
                             </td>
+                            <?php if ($can_save_campaign): ?>
                             <td>
                                 <button type="button" class="button button-small edit-campaign" data-id="<?php echo $c->id; ?>"
                                         data-name="<?php echo esc_attr($c->name); ?>"
                                         data-description="<?php echo esc_attr($c->description); ?>"
                                         data-goal="<?php echo esc_attr($c->goal_amount); ?>"
                                         data-active="<?php echo $c->is_active; ?>">Edit</button>
+                                <?php if ($can_configure): ?>
                                 <button type="button" class="button button-small button-link-delete delete-campaign" data-id="<?php echo $c->id; ?>">Delete</button>
+                                <?php endif; ?>
                             </td>
+                            <?php endif; ?>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>
@@ -331,12 +352,16 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
         <?php endif; ?>
     </div>
 
+    <?php if ($can_view_board): ?>
     <div style="background:#fff; border:1px solid #ccd0d4; padding:20px; margin-bottom:20px; box-shadow:0 1px 1px rgba(0,0,0,.04);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <h2 style="margin:0;"><span class="dashicons dashicons-awards"></span> Class competitions</h2>
+            <?php if ($can_configure): ?>
             <button type="button" class="button add-class-competition"><?php esc_html_e('Add competition', 'azure-plugin'); ?></button>
+            <?php endif; ?>
         </div>
         <p class="description" style="margin:0 0 12px;"><?php esc_html_e('Boards count each paid line item for the chosen product or campaign. The giving-levels campaign uses the same gifts as the progress bar (mapped levels and custom amounts). Teacher and grade come from the fields on that line item. They never show dollar amounts. Percent uses the class sizes under System → Classes.', 'azure-plugin'); ?></p>
+        <?php if ($can_configure): ?>
         <div id="class-competition-rows"></div>
         <template id="class-competition-row-tpl">
             <div class="class-competition-row" style="border:1px solid #dcdcde; padding:12px; margin-bottom:10px; background:#f6f7f7;">
@@ -366,6 +391,7 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
                 <p class="description comp-shortcode" style="margin:0;"></p>
             </div>
         </template>
+        <?php endif; ?>
         <?php if (!empty($class_competitions)): ?>
             <div style="margin-top:16px;">
                 <h3 style="margin:0 0 8px;"><?php esc_html_e('Live board', 'azure-plugin'); ?></h3>
@@ -376,6 +402,8 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
         <?php endif; ?>
     </div>
 
+    <?php endif; ?>
+    <?php if ($can_reconcile): ?>
     <!-- Recent Donations -->
     <div style="background:#fff; border:1px solid #ccd0d4; padding:20px; box-shadow:0 1px 1px rgba(0,0,0,.04);">
         <h2 style="margin:0 0 15px;"><span class="dashicons dashicons-chart-bar"></span> Recent Donations</h2>
@@ -383,8 +411,10 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
             <p class="description">Loading...</p>
         </div>
     </div>
+    <?php endif; ?>
 </div>
 
+<?php if ($can_save_campaign): ?>
 <!-- Campaign Modal -->
 <div id="donation-campaign-modal" style="display:none; position:fixed; top:0; left:0; right:0; bottom:0; z-index:100000; background:rgba(0,0,0,.5);">
     <div style="position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:30px; border-radius:8px; width:500px; max-width:90%;">
@@ -418,11 +448,14 @@ $class_competitions = class_exists('Azure_Class_Competitions') ? Azure_Class_Com
     </div>
 </div>
 
+<?php endif; ?>
+<?php if ($can_save_campaign || $can_reconcile): ?>
 <script>
 jQuery(function($) {
     var ajaxUrl = '<?php echo esc_js(admin_url('admin-ajax.php')); ?>';
     var nonce = '<?php echo esc_js(wp_create_nonce('azure_plugin_nonce')); ?>';
 
+    <?php if ($can_configure): ?>
     // ── Settings ──
     var existingGifts = <?php echo wp_json_encode($gift_products); ?>;
     var existingAmounts = <?php echo wp_json_encode($quick_entries); ?>;
@@ -652,6 +685,8 @@ jQuery(function($) {
         });
     });
 
+    <?php endif; ?>
+    <?php if ($can_save_campaign): ?>
     // ── Campaign Modal ──
     function openModal(id, name, desc, goal, active) {
         $('#campaign-id').val(id || 0);
@@ -697,6 +732,8 @@ jQuery(function($) {
         });
     });
 
+    <?php endif; ?>
+    <?php if ($can_configure): ?>
     // ── Delete Campaign ──
     $('.delete-campaign').on('click', function() {
         if (!confirm('Delete this campaign? Existing donation records will be kept.')) return;
@@ -708,7 +745,12 @@ jQuery(function($) {
         });
     });
 
+    <?php endif; ?>
+    <?php if ($can_reconcile): ?>
     // ── Load Recent Donations ──
+    function text(value) {
+        return $('<span>').text(value || '—').html();
+    }
     function loadRecords() {
         $.post(ajaxUrl, { action: 'azure_donations_get_records', nonce: nonce }, function(r) {
             if (!r.success) { $('#donation-records-container').html('<p>Error loading records.</p>'); return; }
@@ -717,17 +759,22 @@ jQuery(function($) {
             if (d.records.length === 0) {
                 html += '<p class="description">No donations recorded yet.</p>';
             } else {
-                html += '<table class="widefat striped"><thead><tr><th>Date</th><th>Campaign</th><th>Role</th><th>Gift</th><th>Type</th><th>Order</th></tr></thead><tbody>';
+                html += '<table class="widefat striped"><thead><tr><th>Date</th><th>Campaign</th><th>Role</th><th>Gift</th><th>Amount</th><th>Type</th><th>Order</th></tr></thead><tbody>';
                 d.records.forEach(function(r) {
-                    var gift = (r.product_name && String(r.product_name).trim()) ? r.product_name : ('$' + parseFloat(r.amount || 0).toFixed(2));
+                    var order = parseInt(r.order_id, 10);
+                    var reference = order ? '#' + order : '—';
+                    <?php if (current_user_can('edit_shop_orders')): ?>
+                    if (order) reference = '<a href="post.php?post=' + order + '&action=edit">' + reference + '</a>';
+                    <?php endif; ?>
                     var role = r.donor_role === 'staff' ? 'Staff' : (r.donor_role === 'parent' ? 'Parent' : (r.donor_role ? 'Guest' : '—'));
                     html += '<tr>';
-                    html += '<td>' + r.created_at + '</td>';
-                    html += '<td>' + (r.campaign_name || '—') + '</td>';
+                    html += '<td>' + text(r.created_at) + '</td>';
+                    html += '<td>' + text(r.campaign_name) + '</td>';
                     html += '<td>' + role + '</td>';
-                    html += '<td>' + gift + '</td>';
-                    html += '<td>' + r.donation_type + '</td>';
-                    html += '<td>' + (r.order_id ? '<a href="post.php?post=' + r.order_id + '&action=edit">#' + r.order_id + '</a>' : '—') + '</td>';
+                    html += '<td>' + text(r.product_name) + '</td>';
+                    html += '<td>$' + parseFloat(r.amount || 0).toFixed(2) + '</td>';
+                    html += '<td>' + text(r.donation_type) + '</td>';
+                    html += '<td>' + reference + '</td>';
                     html += '</tr>';
                 });
                 html += '</tbody></table>';
@@ -736,8 +783,10 @@ jQuery(function($) {
         });
     }
     loadRecords();
+    <?php endif; ?>
 });
 </script>
+<?php endif; ?>
 
 <?php if (empty($GLOBALS['azure_tab_mode'])): ?>
 </div>

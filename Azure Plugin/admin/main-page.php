@@ -77,7 +77,7 @@ if (!defined('ABSPATH')) {
                                 <input type="checkbox" class="module-toggle" data-module="calendar" <?php checked($settings['enable_calendar']); ?> />
                                 <span class="slider"></span>
                             </label>
-                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-calendar'); ?>" class="button button-configure">Configure</a>
+                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-calendar&tab=settings'); ?>" class="button button-configure">Configure</a>
                         </div>
                     </div>
                     <div class="module-description">
@@ -109,7 +109,7 @@ if (!defined('ABSPATH')) {
                                 <input type="checkbox" class="module-toggle" data-module="email" <?php checked($settings['enable_email']); ?> />
                                 <span class="slider"></span>
                             </label>
-                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-emails'); ?>" class="button button-configure">Configure</a>
+                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-emails&tab=settings'); ?>" class="button button-configure">Configure</a>
                         </div>
                     </div>
                     <div class="module-description">
@@ -157,7 +157,7 @@ if (!defined('ABSPATH')) {
                                 <input type="checkbox" class="module-toggle" data-module="newsletter" <?php checked($settings['enable_newsletter'] ?? false); ?> />
                                 <span class="slider"></span>
                             </label>
-                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter'); ?>" class="button button-configure">Configure</a>
+                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=settings'); ?>" class="button button-configure">Configure</a>
                         </div>
                     </div>
                     <div class="module-description">
@@ -173,7 +173,7 @@ if (!defined('ABSPATH')) {
                                 <input type="checkbox" class="module-toggle" data-module="forms" <?php checked($settings['enable_forms'] ?? false); ?> />
                                 <span class="slider"></span>
                             </label>
-                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-forms'); ?>" class="button button-configure">Configure</a>
+                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-forms&tab=settings'); ?>" class="button button-configure">Configure</a>
                         </div>
                     </div>
                     <div class="module-description">
@@ -221,7 +221,7 @@ if (!defined('ABSPATH')) {
                                 <input type="checkbox" class="module-toggle" data-module="tickets" <?php checked($settings['enable_tickets'] ?? false); ?> />
                                 <span class="slider"></span>
                             </label>
-                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-tickets'); ?>" class="button button-configure">Configure</a>
+                            <a href="<?php echo admin_url('admin.php?page=azure-plugin-tickets&tab=settings'); ?>" class="button button-configure">Configure</a>
                         </div>
                     </div>
                     <div class="module-description">

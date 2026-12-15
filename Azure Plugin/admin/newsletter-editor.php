@@ -36,7 +36,16 @@ $newsletter = null;
 if ($newsletter_id > 0) {
     global $wpdb;
     $table = $wpdb->prefix . 'azure_newsletters';
-    $newsletter = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$table} WHERE id = %d", $newsletter_id));
+    if (!$can_send) {
+        require_once AZURE_PLUGIN_PATH . 'includes/class-newsletter-draft-store.php';
+        $draft = Azure_Newsletter_Draft_Store::get($newsletter_id);
+        if (is_wp_error($draft)) {
+            wp_die(esc_html($draft->get_error_message()), 403);
+        }
+        $newsletter = (object) $draft;
+    } else {
+        $newsletter = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$table} WHERE id = %d", $newsletter_id));
+    }
 }
 
 $pending_schedule = array('count' => 0, 'scheduled_at' => null);
@@ -54,6 +63,7 @@ $pending_schedule_label = $pending_schedule['scheduled_at']
 $template_id = isset($_GET['template']) ? intval($_GET['template']) : 0;
 $edit_template_id = isset($_GET['edit_template']) ? intval($_GET['edit_template']) : 0;
 $save_as_template = !empty($_GET['save_as_template']) || $edit_template_id > 0;
+$show_delivery = $can_send && !$save_as_template;
 $template = null;
 if ($edit_template_id > 0 && $template_id < 1) {
     $template_id = $edit_template_id;
@@ -81,6 +91,7 @@ if ($table_exists) {
 // Step 0 = Template selection (only for new newsletters without template specified)
 // Steps 1-4 = Regular workflow
 $step = isset($_GET['step']) ? intval($_GET['step']) : 1;
+$step = max(1, min($show_delivery ? 4 : 3, $step));
 if ($save_as_template && !isset($_GET['step']) && ($template || isset($_GET['blank']))) {
     $step = 2;
 }
@@ -182,10 +193,12 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
         ?></h1>
         <div class="editor-header-actions">
             <span id="save-status"></span>
+            <?php if ($can_templates): ?>
             <button type="button" class="button" id="save-as-template-top">
                 <span class="dashicons dashicons-layout"></span>
                 <?php echo $edit_template_id ? esc_html__('Update Template', 'azure-plugin') : esc_html__('Save as Template', 'azure-plugin'); ?>
             </button>
+            <?php endif; ?>
             <?php if (!$save_as_template): ?>
             <button type="button" class="button" id="save-draft-top">
                 <span class="dashicons dashicons-cloud-saved"></span>
@@ -230,12 +243,14 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                 <span class="step-text"><?php _e('Review', 'azure-plugin'); ?></span>
             </div>
         </div>
+        <?php if ($show_delivery): ?>
         <div class="arrow-step <?php echo $step === 4 ? 'current' : ''; ?> <?php echo $step < 4 ? 'pending' : ''; ?>" data-step="4">
             <div class="arrow-content">
                 <span class="step-num">4</span>
                 <span class="step-text"><?php _e('Send', 'azure-plugin'); ?></span>
             </div>
         </div>
+        <?php endif; ?>
     </div>
     
     <form id="newsletter-form" method="post">
@@ -248,7 +263,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
             <!-- Top Navigation -->
             <div class="step-nav step-nav-top">
                 <div class="nav-left">
-                    <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=campaigns'); ?>" class="button">
+                    <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=' . ($save_as_template ? 'templates' : 'campaigns')); ?>" class="button">
                         &larr; <?php _e('Cancel', 'azure-plugin'); ?>
                     </a>
                 </div>
@@ -329,7 +344,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                                    id="newsletter_from"
                                    name="newsletter_from"
                                    value="<?php echo esc_attr($current_email . '|' . $current_name); ?>">
-                            <?php if (empty($from_addresses)): ?>
+                            <?php if ($admin && empty($from_addresses)): ?>
                             <p class="description" style="margin-top:6px;">
                                 <?php _e('Tip: save reusable sender addresses in', 'azure-plugin'); ?>
                                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=settings'); ?>"><?php _e('Newsletter Settings', 'azure-plugin'); ?></a>.
@@ -410,7 +425,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
             <!-- Bottom Navigation -->
             <div class="step-nav step-nav-bottom">
                 <div class="nav-left">
-                    <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=campaigns'); ?>" class="button">
+                    <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=' . ($save_as_template ? 'templates' : 'campaigns')); ?>" class="button">
                         &larr; <?php _e('Cancel', 'azure-plugin'); ?>
                     </a>
                 </div>
@@ -468,9 +483,11 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                     <button type="button" class="button" id="btn-code" title="<?php _e('View Code', 'azure-plugin'); ?>">
                         <span class="dashicons dashicons-editor-code"></span>
                     </button>
+                    <?php if ($can_templates): ?>
                     <button type="button" class="button" id="btn-save-as-template" title="<?php _e('Save this design as a reusable template', 'azure-plugin'); ?>">
                         <span class="dashicons dashicons-layout"></span> <?php echo $edit_template_id ? esc_html__('Update Template', 'azure-plugin') : esc_html__('Save Template', 'azure-plugin'); ?>
                     </button>
+                    <?php endif; ?>
                     <?php if (!$save_as_template): ?>
                     <button type="button" class="button" id="btn-update-design" title="<?php esc_attr_e('Save this campaign as a draft. Does not send.', 'azure-plugin'); ?>">
                         <span class="dashicons dashicons-cloud-saved"></span> <?php _e('Save Draft', 'azure-plugin'); ?>
@@ -547,9 +564,11 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                     <button type="button" class="button prev-step" data-prev="2">&larr; <?php _e('Back to Editor', 'azure-plugin'); ?></button>
                 </div>
                 <div class="nav-right">
+                    <?php if ($show_delivery): ?>
                     <button type="button" class="button button-primary next-step" data-next="4">
                         <?php _e('Schedule / Send', 'azure-plugin'); ?> &rarr;
                     </button>
+                    <?php endif; ?>
                 </div>
             </div>
             
@@ -563,7 +582,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                             <button type="button" class="preview-device active" data-device="desktop"><?php _e('Desktop', 'azure-plugin'); ?></button>
                             <button type="button" class="preview-device" data-device="mobile"><?php _e('Mobile', 'azure-plugin'); ?></button>
                         </div>
-                        <iframe id="preview-frame" class="preview-frame"></iframe>
+                        <iframe id="preview-frame" class="preview-frame" sandbox="allow-same-origin"></iframe>
                     </div>
                     
                     <div class="review-sidebar">
@@ -615,6 +634,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                             </div>
                         </div>
                         
+                        <?php if ($show_delivery): ?>
                         <!-- Test Send -->
                         <div class="review-section">
                             <h4><?php _e('Send Test Email', 'azure-plugin'); ?></h4>
@@ -626,6 +646,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                             </div>
                             <div id="test-send-result" style="display:none;"></div>
                         </div>
+                        <?php endif; ?>
                     </div>
                 </div>
                 
@@ -637,13 +658,16 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                     <button type="button" class="button prev-step" data-prev="2">&larr; <?php _e('Back to Editor', 'azure-plugin'); ?></button>
                 </div>
                 <div class="nav-right">
+                    <?php if ($show_delivery): ?>
                     <button type="button" class="button button-primary next-step" data-next="4">
                         <?php _e('Schedule / Send', 'azure-plugin'); ?> &rarr;
                     </button>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
         
+        <?php if ($show_delivery): ?>
         <!-- Step 4: Schedule & Send -->
         <div class="step-content" id="step-4-content" style="<?php echo $step !== 4 ? 'display:none;' : ''; ?>">
             <!-- Top Navigation -->
@@ -781,6 +805,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                     </table>
                 </div>
                 
+                <?php if ($admin): ?>
                 <!-- Create WordPress Page Option -->
                 <?php
                 $existing_archive_page = null;
@@ -864,6 +889,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                         </table>
                     </div>
                 </div>
+                <?php endif; ?>
                 
             </div>
             
@@ -885,10 +911,12 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
                 </div>
             </div>
         </div>
+        <?php endif; ?>
     </form>
     <?php endif; // End of else (not template selection) ?>
 </div>
 
+<?php if ($can_templates): ?>
 <div id="save-template-modal" class="template-modal" style="display:none;">
     <div class="template-modal-content" style="max-width:480px;height:auto;">
         <div class="template-modal-header">
@@ -938,6 +966,8 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
     </div>
 </div>
 
+<?php endif; ?>
+<?php if ($show_delivery): ?>
 <div id="replace-schedule-modal" class="template-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="replace-schedule-title">
     <div class="template-modal-content" style="max-width:460px;height:auto;">
         <div class="template-modal-header">
@@ -964,6 +994,7 @@ if ($newsletter && !empty($newsletter->recipient_lists)) {
     </div>
 </div>
 
+<?php endif; ?>
 <script>
 var newsletterEditorConfig = {
     pendingSchedule: {

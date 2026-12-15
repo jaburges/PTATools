@@ -15,7 +15,7 @@ if (!class_exists('Azure_Email_Messages')) {
 
 $messages = Azure_Email_Messages::catalog();
 $group = '';
-$return_rule = isset($_GET['return_rule']) ? absint($_GET['return_rule']) : 0;
+$return_rule = current_user_can('manage_options') && isset($_GET['return_rule']) ? absint($_GET['return_rule']) : 0;
 $has_custom = false;
 foreach ($messages as $m) {
     if (!empty($m['custom'])) {

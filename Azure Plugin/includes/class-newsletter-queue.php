@@ -807,6 +807,10 @@ class Azure_Newsletter_Queue {
         // Check if table exists
         $table_exists = $wpdb->get_var("SHOW TABLES LIKE '{$this->stats_table}'");
         if (!$table_exists) {
+            if (!current_user_can('manage_options')) {
+                error_log('[Newsletter Queue] Stats table missing; administrator repair required.');
+                return;
+            }
             error_log('[Newsletter Queue] ERROR: Stats table does not exist! Creating it now...');
             // Try to create the table
             $this->create_stats_table();

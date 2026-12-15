@@ -3,6 +3,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once dirname(__DIR__) . '/includes/class-pta-roster-access.php';
+if (!Azure_PTA_Roster_Access::can_manage()) {
+    wp_die('Administrator access required.', '', array('response' => 403));
+}
+
 // Get groups manager instance
 $groups_manager = null;
 $pta_manager = null;

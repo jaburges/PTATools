@@ -101,7 +101,19 @@ class Azure_Event_Rsvp {
     }
 
     public static function manage_cap() {
-        return class_exists('Azure_Admin_Menu_Customizer') ? Azure_Admin_Menu_Customizer::CAP : 'manage_options';
+        return current_user_can('manage_options') ? 'manage_options' : 'pta_rsvp_assigned';
+    }
+
+    public static function can_view_event($event_id) {
+        return current_user_can('manage_options')
+            || (current_user_can('pta_rsvp_assigned') && class_exists('Azure_Event_CPT')
+                && Azure_Event_CPT::assigned_to_current_user($event_id, 'pta_rsvp_assigned'));
+    }
+
+    /** Export is additive, never a grant to view every event. */
+    public static function can_export_event($event_id) {
+        return current_user_can('manage_options')
+            || (current_user_can('pta_rsvp_export') && self::can_view_event($event_id));
     }
 
     // ──────────────────────────────────────────────
@@ -1190,7 +1202,7 @@ class Azure_Event_Rsvp {
             <input type="number" min="0" max="<?php echo (int) self::GUEST_LIMIT; ?>" step="1" id="pta_rsvp_max_guests" name="pta_rsvp_max_guests" value="<?php echo esc_attr((string) $s['max_guests']); ?>" placeholder="<?php echo (int) self::DEFAULT_MAX_GUESTS; ?>" style="width:100%;">
             <span class="description"><?php esc_html_e('People pick this with + and − when they RSVP. 0 means just themselves.', 'azure-plugin'); ?></span>
         </p>
-        <?php if ($s['enabled']) : ?>
+        <?php if ($s['enabled'] && self::can_view_event($post->ID)) : ?>
             <p><a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-rsvp&event_id=' . (int) $post->ID)); ?>">
                 <?php
                 /* translators: %d: people coming */
@@ -1248,18 +1260,21 @@ class Azure_Event_Rsvp {
      * @return WP_Post[]
      */
     public static function rsvp_events() {
-        if (!function_exists('get_posts')) {
+        if (!function_exists('get_posts') || !current_user_can(self::manage_cap())) {
             return array();
         }
-        return get_posts(array(
+        $events = get_posts(array(
             'post_type'      => self::POST_TYPE,
             'post_status'    => array('publish', 'future', 'draft', 'private'),
-            'posts_per_page' => 200,
+            'posts_per_page' => current_user_can('manage_options') ? 200 : -1,
             'meta_key'       => '_EventStartDate',
             'orderby'        => 'meta_value',
             'order'          => 'DESC',
             'meta_query'     => array(array('key' => self::META_ENABLED, 'value' => 'yes')),
         ));
+        return array_values(array_filter($events, function ($event) {
+            return self::can_view_event($event->ID);
+        }));
     }
 
     // ──────────────────────────────────────────────
@@ -1294,7 +1309,7 @@ class Azure_Event_Rsvp {
         $upcoming = array();
         $past = array();
         foreach ($events as $ev) {
-            if (!is_object($ev) || empty($ev->ID)) {
+            if (!is_object($ev) || empty($ev->ID) || !self::can_view_event($ev->ID)) {
                 continue;
             }
             $id = (int) $ev->ID;
@@ -1326,9 +1341,9 @@ class Azure_Event_Rsvp {
                 'when'        => $details['when'],
                 'status'      => (string) ($ev->post_status ?? ''),
                 'view_url'    => $details['url'],
-                'edit_url'    => function_exists('get_edit_post_link') ? (string) get_edit_post_link($id, 'raw') : '',
+                'edit_url'    => function_exists('get_edit_post_link') && current_user_can('edit_post', $id) ? (string) get_edit_post_link($id, 'raw') : '',
                 'admin_url'   => $list_url !== '' ? $list_url . '&event_id=' . $id : '',
-                'export_url'  => function_exists('admin_url') ? self::export_url($id) : '',
+                'export_url'  => function_exists('admin_url') && self::can_export_event($id) ? self::export_url($id) : '',
                 'rsvp_count'  => count($rows),
                 'people'      => $taken,
                 'capacity'    => $settings['capacity'],
@@ -1520,11 +1535,11 @@ class Azure_Event_Rsvp {
     }
 
     public function export_csv() {
-        if (!current_user_can(self::manage_cap())) {
+        $event_id = absint($_GET['event_id'] ?? 0);
+        if (!$event_id || !self::can_export_event($event_id)) {
             wp_die(esc_html__('You do not have permission to export RSVPs.', 'azure-plugin'), 403);
         }
         check_admin_referer(self::EXPORT_NONCE);
-        $event_id = absint($_GET['event_id'] ?? 0);
         $post = self::event_post($event_id);
         if (!$post) {
             wp_die(esc_html__('Event not found.', 'azure-plugin'), 404);

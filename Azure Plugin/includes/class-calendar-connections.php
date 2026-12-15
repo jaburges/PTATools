@@ -54,6 +54,20 @@ class Azure_Calendar_Connections {
         return $mailboxes[0] ?? '';
     }
 
+    /** Discovery shared by the publishing task and the admin timezone editor. */
+    public static function available_calendars() {
+        $mailboxes = self::mailboxes();
+        if (!$mailboxes || !class_exists('Azure_Calendar_GraphAPI')) {
+            return array();
+        }
+        try {
+            return (new Azure_Calendar_GraphAPI())->get_all_mailbox_calendars(self::user_email(), $mailboxes);
+        } catch (Exception $e) {
+            Azure_Logger::error('Calendar Page: Failed to get mailbox calendars - ' . $e->getMessage());
+            return array();
+        }
+    }
+
     /**
      * @param mixed $raw Array, comma/newline string, or single email.
      * @return string[]

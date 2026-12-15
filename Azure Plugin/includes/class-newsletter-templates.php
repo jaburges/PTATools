@@ -205,7 +205,7 @@ class Azure_Newsletter_Templates {
     public function ajax_save_thumbnail() {
         check_ajax_referer('azure_newsletter_template_thumbnail', 'nonce');
 
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_templates')) {
             wp_send_json_error(array('message' => __('Permission denied.', 'azure-plugin')), 403);
         }
 
@@ -248,7 +248,7 @@ class Azure_Newsletter_Templates {
     public function ajax_regenerate() {
         check_ajax_referer('azure_newsletter_template_thumbnail', 'nonce');
 
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_templates')) {
             wp_send_json_error(array('message' => __('Permission denied.', 'azure-plugin')), 403);
         }
 

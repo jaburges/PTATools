@@ -122,7 +122,7 @@ class Azure_Newsletter_Ajax {
     public function get_template() {
         check_ajax_referer('newsletter_get_template', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_templates') && !current_user_can('pta_newsletter_draft')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -159,7 +159,7 @@ class Azure_Newsletter_Ajax {
     public function save_template() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
 
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_templates')) {
             wp_send_json_error('Permission denied');
         }
 
@@ -223,7 +223,7 @@ class Azure_Newsletter_Ajax {
     public function get_newsletter_preview() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_draft') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -296,7 +296,7 @@ class Azure_Newsletter_Ajax {
         
         // Get stats if sent
         $stats = null;
-        if ($newsletter->status === 'sent') {
+        if ($newsletter->status === 'sent' && (current_user_can('manage_options') || current_user_can('pta_newsletter_templates'))) {
             // Get sent count from queue (more reliable than stats table)
             $sent_count = $wpdb->get_var($wpdb->prepare(
                 "SELECT COUNT(*) FROM {$queue_table} WHERE newsletter_id = %d AND status = 'sent'",
@@ -339,6 +339,8 @@ class Azure_Newsletter_Ajax {
         // Return all data
         wp_send_json_success(array(
             'html' => $clean_html,
+            'revision' => $newsletter->status === 'draft' && current_user_can('pta_newsletter_send')
+                ? Azure_Newsletter_Draft_Store::revision((array) $newsletter) : null,
             'subject' => $newsletter->subject,
             'name' => $newsletter->name,
             'status' => $newsletter->status,
@@ -356,7 +358,7 @@ class Azure_Newsletter_Ajax {
     public function get_list_members() {
         check_ajax_referer('azure_newsletter_lists', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_audience')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -387,7 +389,7 @@ class Azure_Newsletter_Ajax {
     public function search_users() {
         check_ajax_referer('azure_newsletter_lists', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_audience')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -425,7 +427,7 @@ class Azure_Newsletter_Ajax {
     public function add_list_member() {
         check_ajax_referer('azure_newsletter_lists', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_audience')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -483,7 +485,7 @@ class Azure_Newsletter_Ajax {
     public function remove_list_member() {
         check_ajax_referer('azure_newsletter_lists', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_audience')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -511,26 +513,17 @@ class Azure_Newsletter_Ajax {
      * Save newsletter (draft or scheduled)
      */
     public function save_newsletter() {
-        // ALWAYS log to error_log for debugging (bypasses any Logger issues)
-        error_log('=== [Newsletter] save_newsletter AJAX START ===');
-        error_log('[Newsletter] send_option: ' . ($_POST['send_option'] ?? 'NOT SET'));
-        error_log('[Newsletter] newsletter_lists RAW: ' . ($_POST['newsletter_lists'] ?? 'NOT SET'));
-        error_log('[Newsletter] All POST keys: ' . implode(', ', array_keys($_POST)));
-        
-        // Also log via Azure_Logger if available
-        if (class_exists('Azure_Logger')) {
-            Azure_Logger::info('Newsletter AJAX: save_newsletter called');
-            Azure_Logger::info('Newsletter AJAX: send_option=' . ($_POST['send_option'] ?? 'not set'));
-            Azure_Logger::info('Newsletter AJAX: newsletter_lists=' . ($_POST['newsletter_lists'] ?? 'not set'));
-        }
-        
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
-        
-        if (!current_user_can('manage_options')) {
-            if (class_exists('Azure_Logger')) {
-                Azure_Logger::warning('Newsletter AJAX: Permission denied for user');
-            }
-            wp_send_json_error('Permission denied');
+        $admin = current_user_can('manage_options');
+        $can_draft = $admin || current_user_can('pta_newsletter_draft');
+        $can_send = $admin || current_user_can('pta_newsletter_send');
+        $newsletter_id = intval($_POST['newsletter_id'] ?? 0);
+        $send_option = sanitize_key($_POST['send_option'] ?? 'draft');
+        if (!in_array($send_option, array('draft', 'now', 'schedule'), true)
+            || ($send_option === 'draft' ? !$can_draft : !$can_send)
+            || (!$admin && !empty($_POST['create_wp_page']))
+            || (!$can_draft && ($newsletter_id < 1 || empty($_POST['revision'])))) {
+            wp_send_json_error('Permission denied', 403);
         }
         
         global $wpdb;
@@ -538,12 +531,11 @@ class Azure_Newsletter_Ajax {
         
         // Ensure recipient_lists column exists (migration)
         $column_exists = $wpdb->get_results("SHOW COLUMNS FROM {$table} LIKE 'recipient_lists'");
-        if (empty($column_exists)) {
+        if (empty($column_exists) && !$admin) {
+            wp_send_json_error('An administrator must update newsletter storage first.');
+        } elseif (empty($column_exists)) {
             $wpdb->query("ALTER TABLE {$table} ADD COLUMN recipient_lists text AFTER content_json");
         }
-        
-        $newsletter_id = intval($_POST['newsletter_id'] ?? 0);
-        $send_option = sanitize_key($_POST['send_option'] ?? 'draft');
         
         // Parse from field
         $from_parts = explode('|', sanitize_text_field(wp_unslash($_POST['newsletter_from'] ?? '')));
@@ -578,17 +570,13 @@ class Azure_Newsletter_Ajax {
             $schedule_date = sanitize_text_field($_POST['schedule_date'] ?? '');
             $schedule_time = sanitize_text_field($_POST['schedule_time'] ?? '09:00');
             
-            if ($schedule_date) {
-                // Convert PST to server time
-                $pst = new DateTimeZone('America/Los_Angeles');
-                $server_tz = new DateTimeZone(wp_timezone_string());
-                
-                $dt = new DateTime($schedule_date . ' ' . $schedule_time, $pst);
-                $dt->setTimezone($server_tz);
-                
-                $data['scheduled_at'] = $dt->format('Y-m-d H:i:s');
-                $data['status'] = 'scheduled';
+            $local = $schedule_date . ' ' . $schedule_time;
+            $dt = DateTime::createFromFormat('!Y-m-d H:i', $local, new DateTimeZone('America/Los_Angeles'));
+            if (!$dt || $dt->format('Y-m-d H:i') !== $local) {
+                wp_send_json_error('Choose a valid send time.');
             }
+            $data['scheduled_at'] = $dt->setTimezone(wp_timezone())->format('Y-m-d H:i:s');
+            $data['status'] = 'scheduled';
         } elseif ($send_option === 'now') {
             $data['status'] = 'scheduled';
             $data['scheduled_at'] = current_time('mysql');
@@ -596,7 +584,7 @@ class Azure_Newsletter_Ajax {
             $data['status'] = 'draft';
             // Saving edits to a scheduled campaign keeps its queued send;
             // the queue reads the content at send time.
-            if ($newsletter_id > 0) {
+            if ($can_send && $newsletter_id > 0) {
                 if (!class_exists('Azure_Newsletter_Queue')) {
                     require_once AZURE_PLUGIN_PATH . 'includes/class-newsletter-queue.php';
                 }
@@ -607,7 +595,18 @@ class Azure_Newsletter_Ajax {
             }
         }
         
-        $newsletter_id = Azure_Newsletter_Draft_Store::save_builder($newsletter_id, $data);
+        if (!$can_draft) {
+            $data = Azure_Newsletter_Draft_Store::schedule_reviewed($newsletter_id, $_POST['revision'], $data['scheduled_at']);
+            if (is_wp_error($data)) {
+                wp_send_json_error($data->get_error_message());
+            }
+            $recipient_lists = json_decode($data['recipient_lists'], true);
+        } else {
+            if (!$admin && $send_option !== 'draft' && !$recipient_lists) {
+                wp_send_json_error('Select at least one recipient list.');
+            }
+            $newsletter_id = Azure_Newsletter_Draft_Store::save_builder($newsletter_id, $data);
+        }
         if (is_wp_error($newsletter_id)) {
             wp_send_json_error($newsletter_id->get_error_message());
         }
@@ -667,7 +666,7 @@ class Azure_Newsletter_Ajax {
                 if (isset($queue_result['error'])) {
                     // Include debug info if available
                     $error_msg = $queue_result['error'];
-                    if (!empty($queue_result['debug'])) {
+                    if ($admin && !empty($queue_result['debug'])) {
                         $debug = $queue_result['debug'];
                         $error_msg .= " [DEBUG: type={$debug['list_type']}, total={$debug['members_in_db']}, active={$debug['active_members']}";
                         if (!empty($debug['sample_data'])) {
@@ -749,7 +748,7 @@ class Azure_Newsletter_Ajax {
     public function send_test_email() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -917,7 +916,7 @@ class Azure_Newsletter_Ajax {
     public function check_spam_score() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_draft') && !current_user_can('pta_newsletter_templates')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -1199,7 +1198,7 @@ class Azure_Newsletter_Ajax {
     public function check_accessibility() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_draft') && !current_user_can('pta_newsletter_templates')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -1476,7 +1475,7 @@ class Azure_Newsletter_Ajax {
     public function process_queue_now() {
         check_ajax_referer('azure_newsletter_process_queue', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error(__('Permission denied', 'azure-plugin'));
         }
         
@@ -1544,7 +1543,7 @@ class Azure_Newsletter_Ajax {
     public function get_queue_details() {
         check_ajax_referer('azure_newsletter_queue_details', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !(current_user_can('pta_newsletter_send') && current_user_can('pta_newsletter_audience'))) {
             wp_send_json_error(__('Permission denied', 'azure-plugin'));
         }
         
@@ -1629,7 +1628,7 @@ class Azure_Newsletter_Ajax {
     public function get_recipients_count() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_draft') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -1685,7 +1684,7 @@ class Azure_Newsletter_Ajax {
     public function pause_newsletter() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -1712,7 +1711,7 @@ class Azure_Newsletter_Ajax {
     public function resume_newsletter() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -1739,7 +1738,7 @@ class Azure_Newsletter_Ajax {
     public function cancel_newsletter() {
         check_ajax_referer('azure_newsletter_nonce', 'nonce');
         
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_send')) {
             wp_send_json_error('Permission denied');
         }
         
@@ -2270,12 +2269,7 @@ class Azure_Newsletter_Ajax {
     /**
      * Sanitize email HTML while preserving styles and structure
      * 
-     * Note: We don't use wp_kses for email HTML because:
-     * 1. Only admins can create newsletters (trusted source)
-     * 2. wp_kses strips CSS content inside <style> tags
-     * 3. Email HTML requires full styling preservation
-     * 
-     * Instead, we do minimal sanitization focused on security.
+     * Preserve designer CSS; render previews in script-disabled frames.
      */
     private function sanitize_email_html($html) {
         return Azure_Newsletter_Draft_Store::clean_email_html(wp_unslash($html));

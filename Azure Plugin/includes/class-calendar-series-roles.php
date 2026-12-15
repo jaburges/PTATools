@@ -23,6 +23,7 @@ class Azure_Calendar_Series_Roles {
 
     const ROLE = 'pta_event_manager';
     const CAP  = 'pta_manage_calendar_series';
+    const CREATE_CAP = 'pta_create_calendar_series';
 
     /** Roles that have been given the capability once; never re-added after removal. */
     const SEEDED_OPTION = 'azure_calendar_series_caps_seeded';
@@ -66,6 +67,11 @@ class Azure_Calendar_Series_Roles {
             return current_user_can(self::CAP) || current_user_can('manage_options');
         }
         return user_can($user, self::CAP) || user_can($user, 'manage_options');
+    }
+
+    /** Create-only access applies to the WordPress form, never to MCP. */
+    public static function can_create() {
+        return self::can_manage() || current_user_can(self::CREATE_CAP);
     }
 
     /**

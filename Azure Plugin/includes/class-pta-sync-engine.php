@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-pta-roster-access.php';
+
 if (!class_exists('Azure_Email_Messages')) {
     require_once __DIR__ . '/class-email-messages.php';
 }
@@ -679,11 +681,7 @@ class Azure_PTA_Sync_Engine {
      * AJAX Handlers
      */
     public function ajax_sync_user() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        check_ajax_referer('azure_plugin_nonce', 'nonce');
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_id = intval($_POST['user_id']);
         
@@ -704,11 +702,7 @@ class Azure_PTA_Sync_Engine {
     }
     
     public function ajax_test_sync() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        check_ajax_referer('azure_plugin_nonce', 'nonce');
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             $access_token = $this->get_access_token();

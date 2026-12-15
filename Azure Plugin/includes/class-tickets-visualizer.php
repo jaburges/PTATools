@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 
 class Azure_Tickets_Visualizer {
 
-    /** Buyer names and emails are shown, so shop managers and admins only. */
+    /** Full view including buyer contact details and order actions. */
     const CAP = 'manage_woocommerce';
     const PRINT_ACTION = 'azure_tickets_seat_print';
     const DOOR_ACTION = 'azure_tickets_visualizer_door';
@@ -46,7 +46,7 @@ class Azure_Tickets_Visualizer {
      *
      * @return array<int,array{name:string,performances:array<int,string>}>
      */
-    public static function events() {
+    public static function events($can_view = null) {
         if (!function_exists('wc_get_products')) {
             return array();
         }
@@ -63,6 +63,9 @@ class Azure_Tickets_Visualizer {
             $last = 0;
             $next = 0;
             foreach (Azure_Tickets_Config::performances($id) as $pid) {
+                if ($can_view && !call_user_func($can_view, $pid)) {
+                    continue;
+                }
                 $seen[$pid] = true;
                 $performances[$pid] = self::performance_label($pid);
                 $ts = Azure_Tickets_Config::event_ts($pid);
@@ -583,6 +586,26 @@ class Azure_Tickets_Visualizer {
         );
     }
 
+    /** Delegated seating work needs seat names, not customer contact or order access. */
+    public static function viewer_snapshot($product_id) {
+        if (!Azure_Tickets_Module::can_manage_seats($product_id)) {
+            return null;
+        }
+        $snap = self::snapshot($product_id);
+        if (!$snap || Azure_Tickets_Module::can_manage_sales()) {
+            return $snap;
+        }
+        foreach ($snap['orders'] as $id => $order) {
+            $snap['orders'][$id] = array_intersect_key($order, array_flip(array('number', 'buyer', 'vip', 'seats', 'ga')));
+        }
+        foreach ($snap['occ']['seats'] as $section => $seats) {
+            foreach ($seats as $key => $seat) {
+                $snap['occ']['seats'][$section][$key]['user'] = 0;
+            }
+        }
+        return $snap;
+    }
+
     /**
      * What the tab's script reads for tooltips and search. Hold keys never
      * leave the server; holds are only told apart by their group number.
@@ -779,7 +802,7 @@ class Azure_Tickets_Visualizer {
      */
     public static function ajax_door() {
         check_ajax_referer(self::DOOR_ACTION, 'nonce');
-        if (!current_user_can(self::CAP)) {
+        if (!Azure_Tickets_Module::can_manage_sales()) {
             wp_send_json_error(array('message' => __('Only shop managers and administrators can check people in from the map.', 'azure-plugin')), 403);
         }
         $product_id = absint($_POST['product_id'] ?? 0);
@@ -1005,12 +1028,12 @@ class Azure_Tickets_Visualizer {
 
     /** admin-post.php?action=azure_tickets_seat_print&product=…&paper=…&names=… */
     public static function serve_print() {
-        if (!current_user_can(self::CAP)) {
+        $product_id = absint($_GET['product'] ?? 0);
+        if (!Azure_Tickets_Module::can_manage_seats($product_id)) {
             wp_die(esc_html__('You do not have permission to print seating maps.', 'azure-plugin'), '', array('response' => 403));
         }
         check_admin_referer(self::PRINT_ACTION);
-        $product_id = absint($_GET['product'] ?? 0);
-        $snap = Azure_Tickets_Config::is_performance($product_id) ? self::snapshot($product_id) : null;
+        $snap = Azure_Tickets_Config::is_performance($product_id) ? self::viewer_snapshot($product_id) : null;
         if (!$snap) {
             wp_die(esc_html__('Choose a performance that has a venue seating layout.', 'azure-plugin'), '', array('response' => 400));
         }

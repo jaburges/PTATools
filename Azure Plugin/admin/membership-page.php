@@ -10,12 +10,12 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-if (!Azure_Membership_Module::current_user_can_manage()) {
-    return;
-}
-
+$can_configure = Azure_Membership_Module::current_user_can_manage();
 $saved = false;
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['azure_membership_save'])) {
+    if (!$can_configure) {
+        wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+    }
     check_admin_referer(Azure_Membership_Module::NONCE_ADMIN);
     $family = isset($_POST['family_product_ids']) ? (array) $_POST['family_product_ids'] : array();
     $indiv  = isset($_POST['individual_product_ids']) ? (array) $_POST['individual_product_ids'] : array();
@@ -23,11 +23,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['azure_membership_save
     $saved = true;
 }
 
+if (!Azure_Membership_Module::menu_capability()) {
+    wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+}
+?>
+<div class="wrap azure-membership-admin">
+    <h1><?php esc_html_e('Membership', 'azure-plugin'); ?></h1>
+    <?php if (Azure_Membership_Module::can_export()): ?>
+    <p>
+        <a class="button" href="<?php echo esc_url(Azure_Membership_Module::export_csv_url()); ?>"><?php esc_html_e('Export sold memberships CSV (WA / LW)', 'azure-plugin'); ?></a>
+        <a class="button" href="<?php echo esc_url(Azure_Membership_Module::givebacks_csv_url()); ?>" title="<?php esc_attr_e('One row per member in the GiveBacks import format; Family memberships list both parents. Donated memberships are excluded.', 'azure-plugin'); ?>"><?php esc_html_e('GiveBacks Export', 'azure-plugin'); ?></a>
+    </p>
+    <?php endif; ?>
+<?php
+if (!Azure_Membership_Module::can_review()) {
+    echo '</div>';
+    return;
+}
+
 $range        = Azure_Membership_Module::school_year_range();
 $family_ids   = Azure_Membership_Module::get_family_product_ids();
 $indiv_ids    = Azure_Membership_Module::get_individual_product_ids();
 $products     = array();
-if (function_exists('wc_get_products')) {
+if ($can_configure && function_exists('wc_get_products')) {
     $products = wc_get_products(array(
         'status'  => array('publish', 'private'),
         'limit'   => -1,
@@ -38,7 +56,6 @@ if (function_exists('wc_get_products')) {
 
 $roster_ids = Azure_Membership_Module::roster_user_ids();
 $rows       = Azure_Membership_Module::build_roster_rows($roster_ids);
-$export_url = Azure_Membership_Module::export_csv_url();
 
 $member_count = 0;
 $family_count = 0;
@@ -53,8 +70,6 @@ foreach ($rows as $r) {
     }
 }
 ?>
-<div class="wrap azure-membership-admin">
-    <h1><?php esc_html_e('Membership', 'azure-plugin'); ?></h1>
     <p class="description">
         <?php
         printf(
@@ -88,6 +103,7 @@ foreach ($rows as $r) {
         </div>
     </div>
 
+    <?php if ($can_configure): ?>
     <form method="post" class="azure-membership-settings">
         <?php wp_nonce_field(Azure_Membership_Module::NONCE_ADMIN); ?>
         <h2><?php esc_html_e('Membership products', 'azure-plugin'); ?></h2>
@@ -171,6 +187,7 @@ foreach ($rows as $r) {
         </p>
     </div>
 
+    <?php endif; ?>
     <?php
     $guest_review = Azure_Membership_Module::review_guest_memberships();
     $guest_unmatched = $guest_review['unmatched'];
@@ -243,8 +260,6 @@ foreach ($rows as $r) {
             <option value="Azure AD"><?php esc_html_e('Azure AD', 'azure-plugin'); ?></option>
         </select>
         <span id="azure-mem-count"></span>
-        <a class="button" href="<?php echo esc_url($export_url); ?>"><?php esc_html_e('Export sold memberships CSV (WA / LW)', 'azure-plugin'); ?></a>
-        <a class="button" href="<?php echo esc_url(Azure_Membership_Module::givebacks_csv_url()); ?>" title="<?php esc_attr_e('One row per member in the GiveBacks import format; Family memberships list both parents. Donated memberships are excluded.', 'azure-plugin'); ?>"><?php esc_html_e('GiveBacks Export', 'azure-plugin'); ?></a>
     </div>
 
     <table class="widefat striped" id="azure-mem-table">
@@ -276,9 +291,13 @@ foreach ($rows as $r) {
                 data-roles="<?php echo esc_attr(implode('|', $row['role_types'])); ?>"
                 data-search="<?php echo esc_attr(strtolower($row['name'] . ' ' . $row['email'])); ?>">
                 <td>
+                    <?php if (current_user_can('edit_user', $row['user_id'])): ?>
                     <a href="<?php echo esc_url(get_edit_user_link($row['user_id'])); ?>">
                         <?php echo esc_html($row['name']); ?>
                     </a>
+                    <?php else: ?>
+                    <?php echo esc_html($row['name']); ?>
+                    <?php endif; ?>
                 </td>
                 <td><?php echo esc_html($row['email']); ?></td>
                 <td><?php echo esc_html(implode(', ', $row['role_types'])); ?></td>

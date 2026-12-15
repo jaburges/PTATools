@@ -58,7 +58,9 @@ if (!function_exists('current_user_can')) {
     }
 }
 $GLOBALS['pta_test_caps'] = array('access_pta_tools' => true);
-$t->check(Azure_Volunteer_Signup::user_can_manage_sheets(), 'an Azure AD user with PTA Tools access can save a sign-up sheet');
+$t->check(!Azure_Volunteer_Signup::user_can_manage_sheets(), 'PTA Tools access alone cannot save a sign-up sheet');
+$GLOBALS['pta_test_caps'] = array('pta_volunteer_all' => true);
+$t->check(Azure_Volunteer_Signup::user_can_manage_sheets(), 'the volunteer coordinator can manage sheets');
 $GLOBALS['pta_test_caps'] = array('manage_options' => true);
 $t->check(Azure_Volunteer_Signup::user_can_manage_sheets(), 'an administrator can save a sign-up sheet');
 $GLOBALS['pta_test_caps'] = array('read' => true);

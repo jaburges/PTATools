@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-pta-roster-access.php';
+
 class Azure_PTA_Manager {
     
     private static $instance = null;
@@ -83,6 +85,35 @@ class Azure_PTA_Manager {
         }
         
         return $departments;
+    }
+
+    /** Officer view shared by wp-admin and REST. Never serialize WP_User or assignment rows. */
+    public function get_directory() {
+        if (!current_user_can('pta_directory_view')) {
+            return array();
+        }
+
+        $directory = array();
+        foreach ($this->get_departments(true) as $department) {
+            $roles = array();
+            foreach ($department->roles as $role) {
+                $assignments = array();
+                foreach ($role->assignments as $holder) {
+                    $assignments[] = array('user' => array('display_name' => $holder->display_name));
+                }
+                $roles[] = array(
+                    'name' => $role->name,
+                    'assignments' => $assignments,
+                    'vacancy_count' => (int) $role->open_positions,
+                );
+            }
+            $directory[] = array(
+                'name' => $department->name,
+                'vp_user' => $department->vp_info ? array('display_name' => $department->vp_info['display_name']) : null,
+                'roles' => $roles,
+            );
+        }
+        return $directory;
     }
     
     /**
@@ -265,6 +296,7 @@ class Azure_PTA_Manager {
      * Assign user to role
      */
     public function assign_user_to_role($user_id, $role_id, $is_primary = false, $assigned_by = null) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
         
         // Validate inputs
@@ -277,51 +309,44 @@ class Azure_PTA_Manager {
             throw new Exception('Invalid role ID');
         }
         
-        // Check if role is full
-        $current_assignments = $this->get_role_assignments($role_id);
-        if (count($current_assignments) >= $role->max_occupants) {
+        if ($role->assigned_count >= $role->max_occupants) {
             throw new Exception('Role is already full');
         }
         
-        // Check if user is already assigned to this role
+        // The unique key covers inactive rows too. Re-approval must reactivate
+        // the existing row and record the current administrator as the approver.
+        $table = Azure_PTA_Database::get_table_name('assignments');
         $existing = $wpdb->get_row($wpdb->prepare(
-            "SELECT id FROM " . Azure_PTA_Database::get_table_name('assignments') . " 
-             WHERE user_id = %d AND role_id = %d AND status = 'active'",
+            "SELECT id, status FROM $table WHERE user_id = %d AND role_id = %d",
             $user_id, $role_id
         ));
         
-        if ($existing) {
+        if ($existing && $existing->status === 'active') {
             throw new Exception('User is already assigned to this role');
         }
-        
-        $table = Azure_PTA_Database::get_table_name('assignments');
-        $assigned_by = $assigned_by ?: get_current_user_id();
-        
-        // If this is a primary role, remove any existing primary roles
-        if ($is_primary) {
-            $wpdb->update(
-                $table,
-                array('is_primary' => 0),
-                array('user_id' => $user_id),
-                array('%d'),
-                array('%d')
-            );
-        }
-        
-        $result = $wpdb->insert(
-            $table,
-            array(
-                'user_id' => $user_id,
-                'role_id' => $role_id,
-                'is_primary' => $is_primary ? 1 : 0,
-                'assigned_by' => $assigned_by,
-                'metadata' => json_encode(array('assigned_via' => 'admin_interface'))
-            ),
-            array('%d', '%d', '%d', '%d', '%s')
+
+        $data = array(
+            'user_id' => (int) $user_id,
+            'role_id' => (int) $role_id,
+            'is_primary' => $is_primary ? 1 : 0,
+            'assigned_by' => get_current_user_id(),
+            'assigned_at' => current_time('mysql'),
+            'status' => 'active',
+            'metadata' => wp_json_encode(array('assigned_via' => 'admin_interface')),
         );
+        $result = $existing
+            ? $wpdb->update($table, $data, array('id' => $existing->id, 'status' => 'inactive'))
+            : $wpdb->insert($table, $data);
         
         if ($result) {
-            $assignment_id = $wpdb->insert_id;
+            $assignment_id = $existing ? (int) $existing->id : $wpdb->insert_id;
+            if ($is_primary) {
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE $table SET is_primary = 0 WHERE user_id = %d AND id <> %d",
+                    $user_id, $assignment_id
+                ));
+            }
+            do_action('pta_assignments_changed');
             
             // Log the assignment
             Azure_PTA_Database::log_audit(
@@ -354,6 +379,7 @@ class Azure_PTA_Manager {
      * Remove user from role
      */
     public function remove_user_from_role($user_id, $role_id) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
         $table = Azure_PTA_Database::get_table_name('assignments');
         
@@ -375,6 +401,7 @@ class Azure_PTA_Manager {
         );
         
         if ($result) {
+            do_action('pta_assignments_changed');
             // Log the removal
             Azure_PTA_Database::log_audit(
                 'role_assignment',
@@ -432,63 +459,13 @@ class Azure_PTA_Manager {
     }
     
     /**
-     * Auto-assign PTA roles from Azure AD jobTitle
-     * The jobTitle field contains comma-separated role names from Azure AD
+     * Legacy entry point. Directory attributes are not authorization, even
+     * during an administrator's session or a welcome/SSO callback.
      */
     public function auto_assign_roles_from_job_title($user_id, $azure_job_title) {
-        if (empty($azure_job_title)) {
-            Azure_Logger::debug("PTA: No job title provided for user $user_id");
-            return array();
-        }
-        
-        // Parse comma-separated role names
-        $role_names = array_map('trim', explode(',', $azure_job_title));
-        $role_names = array_filter($role_names); // Remove empty values
-        
-        if (empty($role_names)) {
-            Azure_Logger::debug("PTA: No valid role names in job title for user $user_id");
-            return array();
-        }
-        
-        Azure_Logger::info("PTA: Auto-assigning roles from job title for user $user_id: " . implode(', ', $role_names));
-        
-        global $wpdb;
-        $roles_table = Azure_PTA_Database::get_table_name('roles');
-        $assigned_roles = array();
-        $errors = array();
-        
-        foreach ($role_names as $index => $role_name) {
-            // Find role by name (case-insensitive)
-            $role = $wpdb->get_row($wpdb->prepare(
-                "SELECT * FROM $roles_table WHERE LOWER(name) = LOWER(%s)",
-                $role_name
-            ));
-            
-            if (!$role) {
-                $errors[] = "Role '$role_name' not found in database";
-                Azure_Logger::warning("PTA: Role '$role_name' not found for user $user_id");
-                continue;
-            }
-            
-            try {
-                // Assign role (first role is primary)
-                $is_primary = ($index === 0);
-                $assignment_id = $this->assign_user_to_role($user_id, $role->id, $is_primary);
-                
-                if ($assignment_id) {
-                    $assigned_roles[] = $role_name;
-                    Azure_Logger::info("PTA: Auto-assigned role '$role_name' to user $user_id" . ($is_primary ? ' (primary)' : ''));
-                }
-            } catch (Exception $e) {
-                // Role might already be assigned or full - log but continue
-                $errors[] = "Failed to assign role '$role_name': " . $e->getMessage();
-                Azure_Logger::warning("PTA: Could not auto-assign role '$role_name' to user $user_id: " . $e->getMessage());
-            }
-        }
-        
         return array(
-            'assigned' => $assigned_roles,
-            'errors' => $errors
+            'assigned' => array(),
+            'errors' => array('Job titles require manual assignment by an administrator.'),
         );
     }
     
@@ -533,6 +510,7 @@ class Azure_PTA_Manager {
      * Update department VP
      */
     public function update_department_vp($department_id, $vp_user_id) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
         $table = Azure_PTA_Database::get_table_name('departments');
         
@@ -585,6 +563,7 @@ class Azure_PTA_Manager {
         );
         
         if ($result !== false) {
+            do_action('pta_assignments_changed');
             // Log the change
             Azure_PTA_Database::log_audit(
                 'department',
@@ -763,13 +742,7 @@ class Azure_PTA_Manager {
      * AJAX Handlers
      */
     public function ajax_get_roles() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $department_id = isset($_POST['department_id']) ? intval($_POST['department_id']) : null;
         
@@ -794,39 +767,21 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_get_departments() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $departments = $this->get_departments(true);
         wp_send_json_success($departments);
     }
     
     public function ajax_get_org_data() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $org_data = $this->get_org_chart_data();
         wp_send_json_success($org_data);
     }
     
     public function ajax_get_assignments() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_id = isset($_POST['user_id']) ? intval($_POST['user_id']) : null;
         $role_id = isset($_POST['role_id']) ? intval($_POST['role_id']) : null;
@@ -849,13 +804,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_assign_role() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_id = intval($_POST['user_id']);
         $role_id = intval($_POST['role_id']);
@@ -870,13 +819,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_remove_assignment() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_id = intval($_POST['user_id']);
         $role_id = intval($_POST['role_id']);
@@ -899,13 +842,7 @@ class Azure_PTA_Manager {
      * which broke whenever the list was filtered or not rendered yet.
      */
     public function ajax_get_role_roster() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
 
         $role_id = isset($_POST['role_id']) ? intval($_POST['role_id']) : 0;
 
@@ -968,13 +905,7 @@ class Azure_PTA_Manager {
      * Hand a role from one person to another, or change who holds it primarily.
      */
     public function ajax_replace_assignment() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-
-        if (!wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
 
         $role_id     = isset($_POST['role_id']) ? intval($_POST['role_id']) : 0;
         $old_user_id = isset($_POST['old_user_id']) ? intval($_POST['old_user_id']) : 0;
@@ -1006,6 +937,7 @@ class Azure_PTA_Manager {
      * @return int Assignment id.
      */
     public function replace_role_assignment($role_id, $old_user_id, $new_user_id, $is_primary = null) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
 
         $role = $this->get_role($role_id);
@@ -1060,6 +992,9 @@ class Azure_PTA_Manager {
         } catch (Exception $e) {
             $wpdb->query('ROLLBACK');
             throw $e;
+        } finally {
+            // Discard any access calculated against the intermediate roster.
+            do_action('pta_assignments_changed');
         }
 
         return $assignment_id;
@@ -1087,17 +1022,12 @@ class Azure_PTA_Manager {
             array('%d')
         );
 
+        do_action('pta_assignments_changed');
         $this->update_user_job_title($user_id);
     }
 
     public function ajax_get_users() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             global $wpdb;
@@ -1215,6 +1145,7 @@ class Azure_PTA_Manager {
                     'first_name' => $first_name,
                     'last_name' => $last_name,
                     'job_title' => $job_title,
+                    'azure_job_title' => get_user_meta($user->ID, 'azure_job_title', true),
                     'user_registered' => $user->user_registered,
                     'roles' => !empty($roles_list) ? implode(', ', $roles_list) : null,
                     'primary_role' => $primary_role,
@@ -1252,13 +1183,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_create_role() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $name = sanitize_text_field($_POST['name'] ?? '');
         $department_id = intval($_POST['department_id'] ?? 0);
@@ -1290,13 +1215,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_update_role() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $role_id = intval($_POST['role_id'] ?? 0);
         $name = sanitize_text_field($_POST['name'] ?? '');
@@ -1327,6 +1246,7 @@ class Azure_PTA_Manager {
             );
             
             if ($result !== false) {
+                do_action('pta_assignments_changed');
                 if (class_exists('Azure_PTA_Role_Descriptions')) {
                     Azure_PTA_Role_Descriptions::save_for_role($role_id, array(
                         'time_commitment'  => $_POST['time_commitment'] ?? '',
@@ -1347,13 +1267,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_delete_role() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $role_id = intval($_POST['role_id'] ?? 0);
         
@@ -1374,13 +1288,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_create_department() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $name = sanitize_text_field($_POST['name'] ?? '');
         $vp_user_id = intval($_POST['vp_user_id'] ?? 0);
@@ -1402,13 +1310,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_update_department() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $dept_id = intval($_POST['dept_id'] ?? 0);
         $name = sanitize_text_field($_POST['name'] ?? '');
@@ -1437,6 +1339,7 @@ class Azure_PTA_Manager {
             );
             
             if ($result !== false) {
+                do_action('pta_assignments_changed');
                 // A department that predates the VP role gets one now.
                 $this->ensure_department_vp_role($dept_id, $name);
 
@@ -1458,13 +1361,7 @@ class Azure_PTA_Manager {
     }
     
     public function ajax_delete_department() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $dept_id = intval($_POST['dept_id'] ?? 0);
         
@@ -1508,7 +1405,12 @@ class Azure_PTA_Manager {
             'description' => $description
         ), array('%s', '%s', '%d', '%d', '%s'));
         
-        return $result ? $wpdb->insert_id : false;
+        if (!$result) {
+            return false;
+        }
+        $role_id = $wpdb->insert_id;
+        do_action('pta_assignments_changed');
+        return $role_id;
     }
     
     private function delete_role($role_id) {
@@ -1527,7 +1429,11 @@ class Azure_PTA_Manager {
             Azure_PTA_Role_Descriptions::delete_for_role($role_id);
         }
         
-        return $wpdb->delete($roles_table, array('id' => $role_id), array('%d'));
+        $deleted = $wpdb->delete($roles_table, array('id' => $role_id), array('%d'));
+        if ($deleted) {
+            do_action('pta_assignments_changed');
+        }
+        return $deleted;
     }
     
     private function create_department($name, $vp_user_id = null) {
@@ -1547,6 +1453,7 @@ class Azure_PTA_Manager {
         }
 
         $dept_id = $wpdb->insert_id;
+        do_action('pta_assignments_changed');
 
         /* Every department has a VP post, so the role exists because the
          * department does rather than having to be remembered separately. That
@@ -1589,7 +1496,11 @@ class Azure_PTA_Manager {
             $this->delete_role((int) $vp_role->id);
         }
         
-        return $wpdb->delete($dept_table, array('id' => $dept_id), array('%d'));
+        $deleted = $wpdb->delete($dept_table, array('id' => $dept_id), array('%d'));
+        if ($deleted) {
+            do_action('pta_assignments_changed');
+        }
+        return $deleted;
     }
 
     /**
@@ -1638,6 +1549,7 @@ class Azure_PTA_Manager {
      * @return int|false Role id, or false if it could not be created.
      */
     public function ensure_department_vp_role($department_id, $department_name = null) {
+        Azure_PTA_Roster_Access::require_manager();
         global $wpdb;
 
         $existing = $this->get_vp_role_for_department($department_id);
@@ -1679,9 +1591,10 @@ class Azure_PTA_Manager {
             return false;
         }
 
+        $role_id = (int) $wpdb->insert_id;
+        do_action('pta_assignments_changed');
         Azure_Logger::info("PTA: created VP role '$name' for department $department_id");
-
-        return (int) $wpdb->insert_id;
+        return $role_id;
     }
 
     /**
@@ -1715,6 +1628,7 @@ class Azure_PTA_Manager {
             array('%d')
         );
 
+        do_action('pta_assignments_changed');
         Azure_Logger::info("PTA: renamed VP role {$vp_role->id} to '$new_name'");
     }
 
@@ -1777,6 +1691,9 @@ class Azure_PTA_Manager {
      * working untouched.
      */
     public function sync_department_vp_from_assignment($user_id, $role_id, $action) {
+        if (!Azure_PTA_Roster_Access::can_manage()) {
+            return;
+        }
         global $wpdb;
         $roles_table = Azure_PTA_Database::get_table_name('roles');
 
@@ -1822,6 +1739,7 @@ class Azure_PTA_Manager {
             array('%d')
         );
 
+        do_action('pta_assignments_changed');
         Azure_Logger::info("PTA: department $department_id VP derived from role assignment -> " . ($vp_user_id ?: 'none'));
 
         do_action('pta_department_vp_changed', $department_id, $vp_user_id);
@@ -1831,13 +1749,7 @@ class Azure_PTA_Manager {
      * Delete single user AJAX handler
      */
     public function ajax_delete_user() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_id = intval($_POST['user_id'] ?? 0);
         
@@ -1859,6 +1771,9 @@ class Azure_PTA_Manager {
             // Prevent deleting administrators (optional safety check)
             if (in_array('administrator', (array) $user->roles)) {
                 wp_send_json_error('Cannot delete administrator users');
+            }
+            if (!current_user_can('delete_user', $user_id)) {
+                wp_send_json_error('Cannot delete this user', 403);
             }
             
             $user_display_name = $user->display_name;
@@ -1896,13 +1811,7 @@ class Azure_PTA_Manager {
      * Bulk delete users AJAX handler
      */
     public function ajax_bulk_delete_users() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_ids = isset($_POST['user_ids']) ? array_map('intval', $_POST['user_ids']) : array();
         
@@ -1913,6 +1822,7 @@ class Azure_PTA_Manager {
         try {
             $deleted_count = 0;
             $errors = array();
+            require_once ABSPATH . 'wp-admin/includes/user.php';
             
             foreach ($user_ids as $user_id) {
                 $user = get_user_by('ID', $user_id);
@@ -1921,6 +1831,12 @@ class Azure_PTA_Manager {
                     continue;
                 }
                 
+                if ($user_id === get_current_user_id() || in_array('administrator', (array) $user->roles, true)
+                    || !current_user_can('delete_user', $user_id)) {
+                    $errors[] = "Cannot delete user ID $user_id";
+                    continue;
+                }
+
                 // Remove user assignments first
                 $this->remove_all_user_assignments($user_id);
                 
@@ -1961,13 +1877,7 @@ class Azure_PTA_Manager {
      * Bulk change role AJAX handler
      */
     public function ajax_bulk_change_role() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $user_ids = isset($_POST['user_ids']) ? array_map('intval', $_POST['user_ids']) : array();
         $role_id = intval($_POST['role_id'] ?? 0);
@@ -1990,12 +1900,21 @@ class Azure_PTA_Manager {
                 }
                 
                 if ($action_type === 'replace') {
-                    // Remove all current assignments
-                    $this->remove_all_user_assignments($user_id);
+                    // Validate and fill the target before removing any other
+                    // roles. A full or missing role must not erase the roster.
+                    $existing_roles = $this->get_user_assignments($user_id);
+                    $already_held = in_array($role_id, array_map('intval', wp_list_pluck($existing_roles, 'role_id')), true);
+                    $assignment_result = $already_held
+                        ? $this->replace_role_assignment($role_id, $user_id, $user_id, $is_primary)
+                        : $this->assign_user_to_role($user_id, $role_id, $is_primary);
+                    foreach ($existing_roles as $existing) {
+                        if ((int) $existing->role_id !== $role_id) {
+                            $this->remove_user_from_role($user_id, (int) $existing->role_id);
+                        }
+                    }
+                } else {
+                    $assignment_result = $this->assign_user_to_role($user_id, $role_id, $is_primary);
                 }
-                
-                // Add the new role assignment
-                $assignment_result = $this->assign_user_to_role($user_id, $role_id, $is_primary);
                 
                 if ($assignment_result) {
                     $updated_count++;
@@ -2024,25 +1943,16 @@ class Azure_PTA_Manager {
      * Remove all role assignments for a user
      */
     private function remove_all_user_assignments($user_id) {
-        global $wpdb;
-        $assignments_table = Azure_PTA_Database::get_table_name('assignments');
-        
-        return $wpdb->update(
-            $assignments_table,
-            array('status' => 'inactive'),
-            array('user_id' => $user_id),
-            array('%s'),
-            array('%d')
-        );
+        foreach ($this->get_user_assignments($user_id) as $assignment) {
+            $this->remove_user_from_role($user_id, (int) $assignment->role_id);
+        }
     }
     
     /**
      * Reimport default tables AJAX handler
      */
     public function ajax_reimport_default_tables() {
-        if (!current_user_can('manage_options') || !isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             global $wpdb;
@@ -2088,22 +1998,9 @@ class Azure_PTA_Manager {
                 }
             }
             
-            // Delete existing roles and departments
-            $deleted_roles = $wpdb->query("DELETE FROM $roles_table");
-            $deleted_departments = $wpdb->query("DELETE FROM $departments_table");
-            
-            Azure_Logger::debug("PTA Manager: Deleted $deleted_roles roles and $deleted_departments departments");
-            
-            // Reset auto increment
-            $wpdb->query("ALTER TABLE $roles_table AUTO_INCREMENT = 1");
-            $wpdb->query("ALTER TABLE $departments_table AUTO_INCREMENT = 1");
-            
-            Azure_Logger::info('PTA Manager: Cleared existing roles and departments tables');
-            
-            // Re-seed the data (force reseed to bypass existing data checks)
-            Azure_Logger::debug("PTA Manager: Starting seed_initial_data(true)");
+            // IDs are referenced by assignments, group mappings and access
+            // policies. Never recycle them when restoring missing defaults.
             Azure_PTA_Database::seed_initial_data(true);
-            Azure_Logger::debug("PTA Manager: Finished seed_initial_data(true)");
             
             // Get counts of new data
             $roles_count = $wpdb->get_var("SELECT COUNT(*) FROM $roles_table");
@@ -2112,7 +2009,7 @@ class Azure_PTA_Manager {
             Azure_Logger::debug("PTA Manager: Final counts - Roles: $roles_count, Departments: $departments_count");
             
             wp_send_json_success(array(
-                'message' => "Successfully reimported default tables! Created $departments_count departments and $roles_count roles from CSV file.",
+                'message' => "Imported missing defaults. The roster now has $departments_count departments and $roles_count roles. Existing assignments were preserved.",
                 'departments_count' => $departments_count,
                 'roles_count' => $roles_count
             ));
@@ -2123,18 +2020,10 @@ class Azure_PTA_Manager {
     }
     
     /**
-     * Import PTA roles from Azure AD jobTitle (One-time import)
+     * Import Azure AD job titles for administrator review, never for grants.
      */
     public function ajax_import_roles_from_azure() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-            return;
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-            return;
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         try {
             Azure_Logger::info('PTA: Starting one-time import from Azure AD');
@@ -2244,13 +2133,12 @@ class Azure_PTA_Manager {
             
             Azure_Logger::info('PTA: Retrieved ' . count($azure_users) . ' total users from Azure AD');
             
-            // Process each Azure user and import roles
+            // Import only the same informational metadata as SSO.
             global $wpdb;
             $sso_users_table = Azure_Database::get_table_name('sso_users');
             
             $total_users = 0;
-            $users_with_roles = 0;
-            $total_roles_assigned = 0;
+            $titles_imported = 0;
             $errors = array();
             
             foreach ($azure_users as $azure_user) {
@@ -2286,39 +2174,20 @@ class Azure_PTA_Manager {
                     continue;
                 }
                 
-                // Store Azure jobTitle
                 update_user_meta($wp_user->ID, 'azure_job_title', sanitize_text_field($azure_user['jobTitle']));
-                
-                // Auto-assign roles from jobTitle
-                $assignment_result = $this->auto_assign_roles_from_job_title($wp_user->ID, $azure_user['jobTitle']);
-                
-                if (!empty($assignment_result['assigned'])) {
-                    $users_with_roles++;
-                    $total_roles_assigned += count($assignment_result['assigned']);
-                    Azure_Logger::info("PTA Import: Assigned " . count($assignment_result['assigned']) . " roles to {$wp_user->display_name} from Azure AD jobTitle");
-                }
-                
-                if (!empty($assignment_result['errors'])) {
-                    foreach ($assignment_result['errors'] as $error) {
-                        $errors[] = "{$wp_user->display_name}: $error";
-                    }
-                }
+                $titles_imported++;
             }
-            
-            $message = "Import complete! Processed $total_users Azure AD users. ";
-            $message .= "Assigned $total_roles_assigned role(s) to $users_with_roles user(s).";
-            
-            if (!empty($errors)) {
-                $message .= "\n\nSome warnings occurred (see logs for details).";
-            }
-            
-            Azure_Logger::info("PTA: Import complete - $total_users users, $users_with_roles assigned roles, $total_roles_assigned total assignments");
+
+            do_action('pta_assignments_changed');
+            $message = "Imported $titles_imported Azure AD job titles for review. No roles were assigned. Review titles in PTA Roles → Manage People and assign each role manually.";
+            Azure_Logger::info("PTA: $message");
             
             wp_send_json_success(array(
                 'message' => $message,
                 'total_users' => $total_users,
-                'users_with_roles' => $users_with_roles,
-                'total_roles_assigned' => $total_roles_assigned,
+                'titles_imported' => $titles_imported,
+                'users_with_roles' => 0,
+                'total_roles_assigned' => 0,
                 'errors' => array_slice($errors, 0, 10) // Return first 10 errors only
             ));
             
@@ -2332,13 +2201,7 @@ class Azure_PTA_Manager {
      * AJAX handler to manually process the sync queue
      */
     public function ajax_process_sync_queue() {
-        if (!current_user_can('administrator')) {
-            wp_send_json_error('Unauthorized - Administrator access required');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         Azure_Logger::info('PTA Manager: Manual sync queue processing triggered');
         
@@ -2415,13 +2278,7 @@ class Azure_PTA_Manager {
      * AJAX handler to clear the sync queue
      */
     public function ajax_clear_sync_queue() {
-        if (!current_user_can('administrator')) {
-            wp_send_json_error('Unauthorized - Administrator access required');
-        }
-        
-        if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        Azure_PTA_Roster_Access::check_admin_ajax();
         
         $clear_type = sanitize_text_field($_POST['clear_type'] ?? 'completed');
         

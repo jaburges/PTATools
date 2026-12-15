@@ -38,9 +38,11 @@ if ($campaign_filter > 0) {
 }
 
 // Debug: Check what's in the stats table
+if ($admin) {
 $debug_total = $wpdb->get_var("SELECT COUNT(*) FROM {$stats_table}");
 $debug_sent = $wpdb->get_var("SELECT COUNT(*) FROM {$stats_table} WHERE event_type = 'sent'");
 $debug_recent = $wpdb->get_results("SELECT * FROM {$stats_table} ORDER BY created_at DESC LIMIT 5");
+}
 
 // Get aggregate stats
 $total_sent = $wpdb->get_var("SELECT COUNT(*) FROM {$stats_table} WHERE event_type = 'sent' {$date_condition} {$campaign_condition}");
@@ -114,15 +116,17 @@ if ($campaign_filter > 0) {
             
             <button type="submit" class="button"><?php _e('Filter', 'azure-plugin'); ?></button>
             
+            <?php if ($admin): ?>
             <button type="button" id="sync-stats-btn" class="button" style="margin-left: 20px;">
                 <span class="dashicons dashicons-update" style="line-height: 1.3;"></span>
                 <?php _e('Sync Stats from Mailgun', 'azure-plugin'); ?>
             </button>
             <span id="sync-status" style="margin-left: 10px;"></span>
+            <?php endif; ?>
         </form>
     </div>
     
-    <?php if (isset($_GET['debug']) || $debug_total == 0): ?>
+    <?php if ($admin && (isset($_GET['debug']) || $debug_total == 0)): ?>
     <!-- Debug Info -->
     <div class="notice notice-info" style="padding: 10px; margin: 10px 0;">
         <strong>📊 Stats Debug:</strong>
@@ -226,6 +230,7 @@ if ($campaign_filter > 0) {
     </div>
     <?php endif; ?>
     
+    <?php if ($can_audience): ?>
     <!-- Recent Activity -->
     <div class="recent-activity-section">
         <h3><?php _e('Recent Activity', 'azure-plugin'); ?></h3>
@@ -271,6 +276,7 @@ if ($campaign_filter > 0) {
         </table>
         <?php endif; ?>
     </div>
+    <?php endif; ?>
 </div>
 
 <style>

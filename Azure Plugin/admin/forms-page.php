@@ -11,6 +11,14 @@ $forms_enabled = class_exists('Azure_Forms_Module') && !empty($settings['enable_
 $base_url = admin_url('admin.php?page=azure-plugin-forms');
 $tab = isset($_GET['tab']) ? sanitize_key(wp_unslash($_GET['tab'])) : '';
 $form_ref = isset($_GET['form']) ? sanitize_text_field(wp_unslash($_GET['form'])) : '';
+$admin = current_user_can('manage_options');
+$can_design = $admin || current_user_can('pta_forms_design');
+if ((!$can_design && !current_user_can('pta_forms_responses'))
+    || ($tab === 'settings' && !$admin)
+    || (!$can_design && ($tab === 'themes' || ($form_ref !== '' && $tab !== 'entries')))
+    || ($forms_enabled && $tab === 'entries' && !Azure_Forms_Module::can_review((int) $form_ref))) {
+    wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+}
 ?>
 <div class="wrap azure-forms-admin">
     <h1 class="wp-heading-inline"><?php esc_html_e('Forms', 'azure-plugin'); ?></h1>
@@ -19,7 +27,9 @@ $form_ref = isset($_GET['form']) ? sanitize_text_field(wp_unslash($_GET['form'])
     <div class="notice notice-info inline">
         <p>
             <?php esc_html_e('The Forms module is off. Turn it on from the PTA Tools dashboard to build forms and collect entries.', 'azure-plugin'); ?>
-            <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin')); ?>"><?php esc_html_e('Open dashboard', 'azure-plugin'); ?></a>
+            <?php if ($admin) : ?>
+                <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin')); ?>"><?php esc_html_e('Open dashboard', 'azure-plugin'); ?></a>
+            <?php endif; ?>
         </p>
     </div>
 </div>
@@ -42,7 +52,9 @@ if ($tab === 'entries') :
     $inputs = Azure_Forms_Schema::input_fields($form['schema']);
     $columns = array_slice($inputs, 0, 3);
     $pages = max(1, (int) ceil($result['total'] / Azure_Forms_Module::PER_PAGE));
-    $export_url = wp_nonce_url(admin_url('admin-post.php?action=azure_forms_export&form=' . $form['id'] . ($status !== '' ? '&status=' . $status : '')), 'azure_forms_export');
+    if ($admin) {
+        $export_url = wp_nonce_url(admin_url('admin-post.php?action=azure_forms_export&form=' . $form['id'] . ($status !== '' ? '&status=' . $status : '')), 'azure_forms_export');
+    }
     $focus_entry = isset($_GET['entry']) ? $module->get_entry((int) $_GET['entry']) : null;
     if ($focus_entry && $focus_entry['form_id'] !== $form['id']) {
         $focus_entry = null;
@@ -66,10 +78,32 @@ if ($tab === 'entries') :
     };
     ?>
     <a href="<?php echo esc_url($base_url); ?>" class="page-title-action"><?php esc_html_e('All forms', 'azure-plugin'); ?></a>
-    <a href="<?php echo esc_url($base_url . '&form=' . $form['id']); ?>" class="page-title-action"><?php esc_html_e('Edit form', 'azure-plugin'); ?></a>
+    <?php if ($can_design) : ?>
+        <a href="<?php echo esc_url($base_url . '&form=' . $form['id']); ?>" class="page-title-action"><?php esc_html_e('Edit form', 'azure-plugin'); ?></a>
+    <?php endif; ?>
     <hr class="wp-header-end">
 
     <h2><?php echo esc_html(sprintf(__('Entries: %s', 'azure-plugin'), $form['title'])); ?></h2>
+
+    <?php if ($admin) :
+        $reviewers = array();
+        foreach (Azure_Forms_Module::reviewers($form['id']) as $user_id) {
+            $reviewer = get_userdata($user_id);
+            if ($reviewer) {
+                $reviewers[] = $reviewer->user_email;
+            }
+        }
+        ?>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+            <?php wp_nonce_field('azure_forms_reviewers_' . $form['id']); ?>
+            <input type="hidden" name="action" value="azure_forms_reviewers">
+            <input type="hidden" name="form_id" value="<?php echo (int) $form['id']; ?>">
+            <label for="form-reviewers"><?php esc_html_e('Response reviewers', 'azure-plugin'); ?></label>
+            <input type="text" class="regular-text" id="form-reviewers" name="reviewers" value="<?php echo esc_attr(implode(', ', $reviewers)); ?>">
+            <?php submit_button(__('Save reviewers', 'azure-plugin'), 'secondary', 'submit', false); ?>
+            <p class="description"><?php esc_html_e('Enter account email addresses separated by commas. Reviewers also need the Forms responses permission. Leave blank for administrators only.', 'azure-plugin'); ?></p>
+        </form>
+    <?php endif; ?>
 
     <?php if ($focus_entry) : ?>
         <div class="azure-forms-focus-entry" data-entry="<?php echo (int) $focus_entry['id']; ?>" data-status="<?php echo esc_attr($focus_entry['status']); ?>">
@@ -90,7 +124,9 @@ if ($tab === 'entries') :
             echo implode(' | </li>', $links) . '</li>';
             ?>
         </ul>
-        <a class="button" href="<?php echo esc_url($export_url); ?>"><?php esc_html_e('Export CSV', 'azure-plugin'); ?></a>
+        <?php if ($admin) : ?>
+            <a class="button" href="<?php echo esc_url($export_url); ?>"><?php esc_html_e('Export CSV', 'azure-plugin'); ?></a>
+        <?php endif; ?>
     </div>
 
     <table class="wp-list-table widefat fixed striped azure-forms-entries">
@@ -112,7 +148,7 @@ if ($tab === 'entries') :
                 <td class="column-date">
                     <?php if ($entry['status'] === 'new') : ?><span class="azure-forms-dot" title="<?php esc_attr_e('New', 'azure-plugin'); ?>"></span><?php endif; ?>
                     <?php echo esc_html(get_date_from_gmt($entry['created_at'], 'M j, Y g:i a')); ?>
-                    <?php if ($entry['user_id']) : ?>
+                    <?php if ($entry['user_id'] && current_user_can('edit_user', $entry['user_id'])) : ?>
                         <br><a href="<?php echo esc_url(get_edit_user_link($entry['user_id'])); ?>"><?php esc_html_e('Signed-in user', 'azure-plugin'); ?></a>
                     <?php endif; ?>
                 </td>
@@ -121,6 +157,7 @@ if ($tab === 'entries') :
                 <?php endforeach; ?>
                 <td class="column-actions">
                     <button type="button" class="button-link azure-forms-entry-view" aria-expanded="false"><?php esc_html_e('View', 'azure-plugin'); ?></button>
+                    <?php if ($admin) : ?>
                     |
                     <?php if ($entry['status'] === 'spam') : ?>
                         <button type="button" class="button-link azure-forms-entry-op" data-op="not_spam"><?php esc_html_e('Not spam', 'azure-plugin'); ?></button>
@@ -129,6 +166,7 @@ if ($tab === 'entries') :
                     <?php endif; ?>
                     |
                     <button type="button" class="button-link button-link-delete azure-forms-entry-op" data-op="delete"><?php esc_html_e('Delete', 'azure-plugin'); ?></button>
+                    <?php endif; ?>
                 </td>
             </tr>
             <tr class="azure-forms-entry-detail" data-entry="<?php echo (int) $entry['id']; ?>" hidden>
@@ -222,7 +260,9 @@ if ($tab === 'themes') : ?>
     <nav class="nav-tab-wrapper">
         <a class="nav-tab" href="<?php echo esc_url($base_url); ?>"><?php esc_html_e('Forms', 'azure-plugin'); ?></a>
         <a class="nav-tab nav-tab-active" href="<?php echo esc_url($base_url . '&tab=themes'); ?>"><?php esc_html_e('Themes', 'azure-plugin'); ?></a>
+        <?php if ($admin) : ?>
         <a class="nav-tab" href="<?php echo esc_url($base_url . '&tab=settings'); ?>"><?php esc_html_e('Settings', 'azure-plugin'); ?></a>
+        <?php endif; ?>
     </nav>
     <p class="description"><?php esc_html_e('Themes set the colours, frame, header and footer of a form. Pick one per form in its Settings, or override it on a page with [pta_form id="2" theme="your-theme"].', 'azure-plugin'); ?></p>
 
@@ -271,7 +311,7 @@ if ($form_ref !== '') :
     );
     ?>
     <a href="<?php echo esc_url($base_url); ?>" class="page-title-action"><?php esc_html_e('All forms', 'azure-plugin'); ?></a>
-    <?php if ($form) : ?>
+    <?php if ($form && Azure_Forms_Module::can_review($form['id'])) : ?>
         <a href="<?php echo esc_url($base_url . '&tab=entries&form=' . $form['id']); ?>" class="page-title-action"><?php esc_html_e('Entries', 'azure-plugin'); ?></a>
     <?php endif; ?>
     <hr class="wp-header-end">
@@ -373,6 +413,7 @@ if ($form_ref !== '') :
                     <td><select id="afs-theme" data-setting="theme"></select>
                         <a href="<?php echo esc_url($base_url . '&tab=themes'); ?>"><?php esc_html_e('Manage themes', 'azure-plugin'); ?></a></td>
                 </tr>
+                <?php if ($admin) : ?>
                 <tr>
                     <th scope="row"><label for="afs-retention_days"><?php esc_html_e('Keep entries for', 'azure-plugin'); ?></label></th>
                     <td><input type="number" min="0" max="3650" class="small-text" id="afs-retention_days" data-setting="retention_days"> <?php esc_html_e('days', 'azure-plugin'); ?>
@@ -397,16 +438,19 @@ if ($form_ref !== '') :
                         <p class="description"><?php esc_html_e('The account stays locked until the parent clicks the activation link we email them, then they choose a password. Their children and emergency contact are saved to Family Info. Accounts not activated within 8 days are deleted. Choose where each answer is saved in the field settings.', 'azure-plugin'); ?></p>
                         <div class="azure-forms-registration-check" hidden></div></td>
                 </tr>
+                <?php endif; ?>
                 <tr>
                     <th scope="row"><label for="azure-forms-slug"><?php esc_html_e('Slug', 'azure-plugin'); ?></label></th>
                     <td><input type="text" class="regular-text" id="azure-forms-slug">
                         <p class="description"><?php esc_html_e('Lets you use [pta_form slug="…"] instead of the id.', 'azure-plugin'); ?></p></td>
                 </tr>
+                <?php if ($admin) : ?>
                 <tr>
                     <th scope="row"><label for="azure-forms-legacy"><?php esc_html_e('Replaces old form', 'azure-plugin'); ?></label></th>
                     <td><input type="number" min="0" class="small-text" id="azure-forms-legacy">
                         <p class="description"><?php esc_html_e('Optional. Enter the id from an old [forminator_form id="…"] shortcode and pages that still carry it will show this form instead, without editing the page.', 'azure-plugin'); ?></p></td>
                 </tr>
+                <?php endif; ?>
             </table>
         </div>
     </div>
@@ -417,16 +461,26 @@ endif;
 
 // ─── List ────────────────────────────────────────────────────────────
 $forms = $module->get_forms();
+if (!$can_design) {
+    $forms = array_filter($forms, static function ($form) {
+        return Azure_Forms_Module::can_review($form['id']);
+    });
+}
 $status_labels = array('draft' => __('Draft', 'azure-plugin'), 'open' => __('Open', 'azure-plugin'), 'closed' => __('Closed', 'azure-plugin'));
 ?>
+    <?php if ($can_design) : ?>
     <a href="<?php echo esc_url($base_url . '&form=new'); ?>" class="page-title-action"><?php esc_html_e('Add new form', 'azure-plugin'); ?></a>
     <hr class="wp-header-end">
     <nav class="nav-tab-wrapper">
         <a class="nav-tab nav-tab-active" href="<?php echo esc_url($base_url); ?>"><?php esc_html_e('Forms', 'azure-plugin'); ?></a>
         <a class="nav-tab" href="<?php echo esc_url($base_url . '&tab=themes'); ?>"><?php esc_html_e('Themes', 'azure-plugin'); ?></a>
+        <?php if ($admin) : ?>
         <a class="nav-tab" href="<?php echo esc_url($base_url . '&tab=settings'); ?>"><?php esc_html_e('Settings', 'azure-plugin'); ?></a>
+        <?php endif; ?>
     </nav>
+    <?php endif; ?>
 
+    <?php if ($admin) : ?>
     <p class="description">
         <?php
         printf(
@@ -439,6 +493,7 @@ $status_labels = array('draft' => __('Draft', 'azure-plugin'), 'open' => __('Ope
         );
         ?>
     </p>
+    <?php endif; ?>
 
     <table class="wp-list-table widefat fixed striped azure-forms-list">
         <thead>
@@ -451,7 +506,9 @@ $status_labels = array('draft' => __('Draft', 'azure-plugin'), 'open' => __('Ope
             </tr>
         </thead>
         <tbody>
-        <?php if (empty($forms)) : ?>
+        <?php if (empty($forms) && !$can_design) : ?>
+            <tr><td colspan="5"><?php esc_html_e('No forms assigned to you.', 'azure-plugin'); ?></td></tr>
+        <?php elseif (empty($forms)) : ?>
             <tr><td colspan="5"><?php
                 printf(
                     wp_kses(__('No forms yet. <a href="%s">Create your first form</a>.', 'azure-plugin'), array('a' => array('href' => true))),
@@ -462,15 +519,23 @@ $status_labels = array('draft' => __('Draft', 'azure-plugin'), 'open' => __('Ope
         <?php foreach ($forms as $form) :
             $shortcode = '[pta_form id="' . $form['id'] . '"]';
             $open = Azure_Forms_Module::is_accepting($form);
+            $can_review = Azure_Forms_Module::can_review($form['id']);
+            $entries_url = $base_url . '&tab=entries&form=' . $form['id'];
             ?>
             <tr data-form="<?php echo (int) $form['id']; ?>">
                 <td>
-                    <strong><a class="row-title" href="<?php echo esc_url($base_url . '&form=' . $form['id']); ?>"><?php echo esc_html($form['title']); ?></a></strong>
+                    <strong><a class="row-title" href="<?php echo esc_url($can_design ? $base_url . '&form=' . $form['id'] : $entries_url); ?>"><?php echo esc_html($form['title']); ?></a></strong>
                     <div class="row-actions">
+                        <?php if ($can_review) : ?>
+                        <span><a href="<?php echo esc_url($entries_url); ?>"><?php esc_html_e('Entries', 'azure-plugin'); ?></a></span>
+                        <?php endif; ?>
+                        <?php if ($can_design) : ?>
                         <span><a href="<?php echo esc_url($base_url . '&form=' . $form['id']); ?>"><?php esc_html_e('Edit', 'azure-plugin'); ?></a> | </span>
-                        <span><a href="<?php echo esc_url($base_url . '&tab=entries&form=' . $form['id']); ?>"><?php esc_html_e('Entries', 'azure-plugin'); ?></a> | </span>
-                        <span><button type="button" class="button-link azure-forms-duplicate"><?php esc_html_e('Duplicate', 'azure-plugin'); ?></button> | </span>
-                        <span class="trash"><button type="button" class="button-link button-link-delete azure-forms-delete"><?php esc_html_e('Delete', 'azure-plugin'); ?></button></span>
+                        <span><button type="button" class="button-link azure-forms-duplicate"><?php esc_html_e('Duplicate', 'azure-plugin'); ?></button></span>
+                        <?php endif; ?>
+                        <?php if ($admin) : ?>
+                        <span class="trash"> | <button type="button" class="button-link button-link-delete azure-forms-delete"><?php esc_html_e('Delete', 'azure-plugin'); ?></button></span>
+                        <?php endif; ?>
                     </div>
                 </td>
                 <td>
@@ -484,9 +549,11 @@ $status_labels = array('draft' => __('Draft', 'azure-plugin'), 'open' => __('Ope
                     <?php endif; ?>
                 </td>
                 <td class="column-entries">
+                    <?php if ($can_review) : ?>
                     <a href="<?php echo esc_url($base_url . '&tab=entries&form=' . $form['id']); ?>"><?php echo (int) $form['entry_count']; ?></a>
                     <?php if ($form['new_count'] > 0) : ?>
                         <span class="azure-forms-badge"><?php echo esc_html(sprintf(__('%d new', 'azure-plugin'), $form['new_count'])); ?></span>
+                    <?php endif; ?>
                     <?php endif; ?>
                 </td>
                 <td class="column-date"><?php echo esc_html($form['updated_at'] ? get_date_from_gmt($form['updated_at'], 'M j, Y') : ''); ?></td>

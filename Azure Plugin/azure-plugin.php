@@ -4,7 +4,7 @@
  * Plugin URI: https://github.com/jaburges/PTATools
  * Update URI: https://github.com/jaburges/PTATools/
  * Description: Microsoft 365 integration for WordPress — SSO with Entra ID claims mapping, automated backup to Azure Blob Storage, Outlook calendar embedding with shared mailbox support, native PTA event calendar (pta_event CPT), email via Microsoft Graph API, PTA role management with O365 Groups sync, WooCommerce class products with event scheduling, Auction module, Newsletter module, and OneDrive media integration.
- * Version: 3.147.221
+ * Version: 3.148.0
  * Author: Jamie Burgess
  * License: GPL v2 or later
  * Text Domain: azure-plugin
@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
 // Define plugin constants
 define('AZURE_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AZURE_PLUGIN_PATH', plugin_dir_path(__FILE__));
-define('AZURE_PLUGIN_VERSION', '3.147.221');
+define('AZURE_PLUGIN_VERSION', '3.148.0');
 
 require_once AZURE_PLUGIN_PATH . 'includes/class-private-storage.php';
 
@@ -529,6 +529,7 @@ class AzurePlugin {
                 'class-logger.php',
                 'class-database.php',
                 'class-settings.php',
+                'class-pta-access.php',
                 'class-email-messages.php',
                 'class-admin.php',
                 'class-pta-cron.php',
@@ -556,6 +557,10 @@ class AzurePlugin {
                 add_action('admin_notices', function () {
                     echo '<div class="notice notice-error"><p><strong>PTA Tools:</strong> One or more core files could not be loaded. Check the PHP error log for details.</p></div>';
                 });
+            }
+
+            if (class_exists('Azure_PTA_Access')) {
+                Azure_PTA_Access::register();
             }
 
             // Custom cron intervals must be registered on every request that
@@ -680,6 +685,7 @@ class AzurePlugin {
                     // Activation alone will not apply either: the role already
                     // exists on every installed site and the create path returns
                     // early when it does.
+                    Azure_PTA_Access::install();
                     $this->sync_azuread_role();
                     $this->migrate_sso_default_role();
                     $this->ensure_event_manager_role();
@@ -2092,6 +2098,8 @@ class AzurePlugin {
             
             $write_log("⏳ **[STEP 7]** Creating AzureAD role");
             // Create AzureAD WordPress role
+            require_once AZURE_PLUGIN_PATH . 'includes/class-pta-access.php';
+            Azure_PTA_Access::install();
             $this->create_azuread_role();
             $write_log("✅ **[STEP 7]** AzureAD role created");
             
@@ -2351,6 +2359,8 @@ class AzurePlugin {
          * simpler but leaves every account on this role with no capabilities in
          * between, and the role name stored against each user would briefly
          * resolve to nothing. */
+        // Preserve the exact pre-migration definition for an administrative rollback.
+        add_option('pta_azuread_before_assignment_access', $role->capabilities, '', false);
         $changed = 0;
 
         foreach ($target as $cap => $grant) {
@@ -2361,37 +2371,30 @@ class AzurePlugin {
             }
         }
 
-        /* The read-only version recorded explicit false entries for things like
-         * edit_posts. Those have all been reassigned above, but drop anything
-         * else left over so a stale denial cannot shadow an editor capability. */
-        foreach (array_keys($role->capabilities) as $cap) {
-            if (!array_key_exists($cap, $target)) {
+        // Remove only the legacy blanket grants. Leave unrelated explicit grants
+        // and other WordPress roles intact through subsequent version upgrades.
+        foreach (array('manage_options', 'access_pta_tools') as $cap) {
+            if (array_key_exists($cap, $role->capabilities)) {
                 $role->remove_cap($cap);
                 $changed++;
             }
         }
 
         if ($changed > 0) {
+            wp_get_current_user()->get_role_caps();
             Azure_Logger::info("Updated AzureAD role capabilities ({$changed} change(s)) to match editor");
         }
     }
 
     /**
-     * Capabilities for the Azure AD User role: whatever editor currently has,
-     * plus PTA Tools access and manage_options.
-     *
-     * Read from the live editor role so the two cannot drift, and so any
-     * capability another plugin grants editor is picked up here too. The literal
-     * list is only a fallback for the case where editor has been removed.
-     * manage_options is added on top of editor so SSO users pass the same
-     * settings checks as an administrator.
+     * Microsoft sign-in keeps WordPress editing rights. PTA duties are resolved
+     * on demand, never by giving every SSO account site-wide settings access.
      */
     private function get_azuread_capabilities() {
         $editor = get_role('editor');
         if ($editor && !empty($editor->capabilities)) {
             $caps = $editor->capabilities;
-            $caps['access_pta_tools'] = true;
-            $caps['manage_options'] = true;
+            unset($caps['access_pta_tools'], $caps['manage_options']);
             return $caps;
         }
 
@@ -2422,8 +2425,6 @@ class AzurePlugin {
             'manage_links' => true,
             'moderate_comments' => true,
             'unfiltered_html' => true,
-            'access_pta_tools' => true,
-            'manage_options' => true,
         );
     }
 }

@@ -369,7 +369,7 @@ class Azure_Calendar_Series_Graph {
         if (($code === 401 || $code === 403) && $mode === 'delegated') {
             $who = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Series_Auth::connection()['account'] : '';
             $message = $code === 401
-                ? sprintf('Microsoft Graph did not accept the connected sign-in%s (HTTP 401%s). Click Reconnect on Calendar → Series.', $who !== '' ? " ({$who})" : '', $detail !== '' ? ', ' . $detail : '')
+                ? sprintf('Microsoft Graph did not accept the connected sign-in%s (HTTP 401%s). An administrator can reconnect under Calendar → Settings.', $who !== '' ? " ({$who})" : '', $detail !== '' ? ', ' . $detail : '')
                 : sprintf(
                     'Microsoft Graph refused to write to %s as %s (HTTP 403%s). That account needs edit rights on the mailbox calendar: in Exchange give it Editor (or delegate) permission on the calendar folder, or Full Access to the mailbox, and make sure the sign-in granted Calendars.ReadWrite.Shared. See docs/calendar-recurring-series.md.',
                     $mailbox !== '' ? $mailbox : 'the mailbox',
