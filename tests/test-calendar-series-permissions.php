@@ -10,7 +10,8 @@ require_once __DIR__ . '/calendar-series-fixture.php';
 
 $t = new TestRunner('Calendar series permissions');
 
-// Graph refuses the write (no Calendars.ReadWrite, or mailbox outside the RBAC scope).
+// App-only mode (the alternate mode): Graph refuses the write (no
+// Calendars.ReadWrite application permission, or mailbox outside the RBAC scope).
 $w = series_world(array());
 $w['exchange']->forbid = true;
 $result = $w['manager']->create(watchdogs_input());
@@ -78,7 +79,7 @@ $t->equals('graph_unavailable', $err->get_error_code(), 'throttling is reported 
 // Only administrators reach the series screens and handlers.
 $admin = file_get_contents(AZURE_PLUGIN_PATH . 'includes/class-calendar-series-admin.php');
 $t->check(strpos($admin, "if (!current_user_can('manage_options'))") !== false, 'the handler guard requires manage_options');
-$t->equals(4, substr_count($admin, '$this->require_admin();'), 'all four handlers call the guard');
+$t->equals(substr_count($admin, 'public function handle_') - 1, substr_count($admin, '$this->require_admin();'), 'every handler except the signed-out OAuth landing calls the guard');
 $t->check(substr_count($admin, 'check_admin_referer(') >= 4, 'every form handler checks its nonce');
 $page = file_get_contents(AZURE_PLUGIN_PATH . 'admin/calendar-series-page.php');
 $t->check(strpos($page, "if (!current_user_can('manage_options'))") !== false, 'the Series tab requires manage_options');

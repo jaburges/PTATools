@@ -2,14 +2,18 @@
 /**
  * Microsoft Graph writes for plugin-owned recurring series.
  *
- * Every call uses the calendar app registration's app-only token and the
- * target mailbox's own endpoints (/users/{mailbox}/...), so the series is an
- * event the mailbox organizes, not an invitation that needs accepting.
+ * Every call goes to the target mailbox's own endpoints (/users/{mailbox}/...),
+ * so the series is an event in that mailbox, not an invitation that needs
+ * accepting.
  *
- * Needs the Calendars.ReadWrite application permission, granted either in
- * Entra (with admin consent) or through Exchange RBAC for Applications.
+ * Token source (Azure_Calendar_Series_Auth::mode()):
+ *   - delegated (default): the connected admin's token with
+ *     Calendars.ReadWrite.Shared; that account needs edit rights on the
+ *     mailbox calendar (delegate / folder permission or Full Access).
+ *   - app: the app registration's app-only token with the Calendars.ReadWrite
+ *     application permission.
  * A 401/403 comes back as a WP_Error whose message tells an admin what to
- * grant; see docs/calendar-recurring-series.md.
+ * grant for the mode in use; see docs/calendar-recurring-series.md.
  *
  * @package AzurePlugin
  * @since   3.147.218
@@ -25,20 +29,32 @@ class Azure_Calendar_Series_Graph {
 
     const INSTANCE_SELECT = 'id,subject,start,end,location,body,isAllDay,isCancelled,seriesMasterId,type,iCalUId,originalStart,categories';
 
-    /** @var Azure_Calendar_Auth|null */
+    /**
+     * Delegated source (has get_series_token()) or app-only source (has
+     * get_app_access_token()).
+     *
+     * @var object|null
+     */
     private $auth;
 
     /** @var string|null */
     private $token;
 
     /**
-     * @param Azure_Calendar_Auth|null $auth
+     * @param object|null $auth Token source; defaults to the configured mode's.
      */
     public function __construct($auth = null) {
-        if ($auth === null && class_exists('Azure_Calendar_Auth')) {
-            $auth = new Azure_Calendar_Auth();
+        if ($auth === null && class_exists('Azure_Calendar_Series_Auth')) {
+            $auth = Azure_Calendar_Series_Auth::token_source();
         }
         $this->auth = $auth;
+    }
+
+    /**
+     * @return string 'delegated' or 'app'
+     */
+    public function mode() {
+        return ($this->auth && method_exists($this->auth, 'get_series_token')) ? 'delegated' : 'app';
     }
 
     /**
@@ -118,28 +134,54 @@ class Azure_Calendar_Series_Graph {
     }
 
     /**
-     * Read-only permission check for the Series tab: can the app read the
-     * target calendar, and which application roles does its token carry?
+     * Permission check for the Series tab, without writing anything: read the
+     * target calendar and its canEdit flag, which Exchange computes for the
+     * caller (the connected account in delegated mode).
      *
-     * @return array{ok:bool,message:string,roles:string[],has_role:bool}
+     * @return array{ok:bool,message:string,details:string[],roles:string[],has_role:bool}
      */
     public function check_access($mailbox, $calendar_id) {
+        $out = array('ok' => false, 'message' => '', 'details' => array(), 'roles' => array(), 'has_role' => false);
         $token = $this->token();
         if (is_wp_error($token)) {
-            return array('ok' => false, 'message' => $token->get_error_message(), 'roles' => array(), 'has_role' => false);
+            $out['message'] = $token->get_error_message();
+            return $out;
         }
-        $roles = class_exists('Azure_Calendar_Auth') ? Azure_Calendar_Auth::token_roles($token) : array();
-        $has_role = in_array('Calendars.ReadWrite', $roles, true);
-        $url = self::GRAPH . '/users/' . self::user_segment($mailbox) . '/calendars/' . rawurlencode($calendar_id) . '?$select=id,name,canEdit';
+        $delegated = $this->mode() === 'delegated';
+        if ($delegated) {
+            $conn = Azure_Calendar_Series_Auth::connection();
+            $out['details'][] = sprintf('Signed in as %s (delegated).', $conn['account'] !== '' ? $conn['account'] : 'the connected account');
+            $missing = Azure_Calendar_Series_Auth::missing_scopes(implode(' ', $conn['scopes']));
+            if ($missing) {
+                $out['message'] = 'The connected sign-in is missing ' . implode(' and ', $missing) . '. Add the delegated permission to the app registration and click Reconnect.';
+                return $out;
+            }
+            $out['details'][] = 'Granted: ' . implode(', ', $conn['scopes']) . '.';
+        } else {
+            $out['roles'] = class_exists('Azure_Calendar_Auth') ? Azure_Calendar_Auth::token_roles($token) : array();
+            $out['has_role'] = in_array('Calendars.ReadWrite', $out['roles'], true);
+            $out['details'][] = $out['roles']
+                ? 'Application roles in the token: ' . implode(', ', $out['roles']) . '.'
+                : 'The app-only token carries no application roles (expected with Exchange RBAC for Applications).';
+        }
+
+        $url = self::GRAPH . '/users/' . self::user_segment($mailbox) . '/calendars/' . rawurlencode($calendar_id) . '?$select=id,name,canEdit,owner';
         $result = $this->request('GET', $url, null, array(200));
         if (is_wp_error($result)) {
-            return array('ok' => false, 'message' => $result->get_error_message(), 'roles' => $roles, 'has_role' => $has_role);
+            $out['message'] = $result->get_error_message();
+            return $out;
         }
         $name = (string) ($result['name'] ?? $calendar_id);
-        $message = $has_role
-            ? sprintf('The app can read "%s" in %s and its token carries Calendars.ReadWrite.', $name, $mailbox)
-            : sprintf('The app can read "%s" in %s. Its token has no Calendars.ReadWrite role, which is expected with Exchange RBAC for Applications; saving a series is the real write test.', $name, $mailbox);
-        return array('ok' => true, 'message' => $message, 'roles' => $roles, 'has_role' => $has_role);
+        $who = $delegated ? 'The connected account' : 'The app';
+        if (array_key_exists('canEdit', $result) && !$result['canEdit']) {
+            $out['message'] = $delegated
+                ? sprintf('%s can read "%s" in %s but cannot edit it. In Exchange, give that account Editor rights on the mailbox calendar (or Full Access), then check again.', $who, $name, $mailbox)
+                : sprintf('%s can read "%s" in %s but Outlook reports it cannot edit it.', $who, $name, $mailbox);
+            return $out;
+        }
+        $out['ok'] = true;
+        $out['message'] = sprintf('%s can read and edit "%s" in %s. Nothing was written.', $who, $name, $mailbox);
+        return $out;
     }
 
     /**
@@ -154,6 +196,14 @@ class Azure_Calendar_Series_Graph {
      */
     private function token() {
         if ($this->token !== null) {
+            return $this->token;
+        }
+        if ($this->auth && method_exists($this->auth, 'get_series_token')) {
+            $token = $this->auth->get_series_token();
+            if (is_wp_error($token)) {
+                return $token;
+            }
+            $this->token = (string) $token;
             return $this->token;
         }
         if (!$this->auth || !method_exists($this->auth, 'get_app_access_token')) {
@@ -224,7 +274,7 @@ class Azure_Calendar_Series_Graph {
         $graph_code = (string) ($data['error']['code'] ?? '');
         $graph_msg  = (string) ($data['error']['message'] ?? '');
         Azure_Logger::error("Calendar Series: Graph {$method} failed with HTTP {$code} {$graph_code}: {$graph_msg}", 'Calendar');
-        return self::error_for_status($code, $graph_code, $graph_msg, $url);
+        return self::error_for_status($code, $graph_code, $graph_msg, $url, $this->mode());
     }
 
     /**
@@ -239,7 +289,7 @@ class Azure_Calendar_Series_Graph {
      *
      * @return WP_Error
      */
-    public static function error_for_status($code, $graph_code, $graph_msg, $url = '') {
+    public static function error_for_status($code, $graph_code, $graph_msg, $url = '', $mode = 'app') {
         $mailbox = '';
         if (preg_match('~/users/([^/?]+)~', (string) $url, $m)) {
             $mailbox = rawurldecode($m[1]);
@@ -247,9 +297,21 @@ class Azure_Calendar_Series_Graph {
         $detail = trim($graph_code . ($graph_msg !== '' ? ': ' . $graph_msg : ''));
         $data = array('status' => (int) $code, 'graph_code' => $graph_code);
 
+        if (($code === 401 || $code === 403) && $mode === 'delegated') {
+            $who = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Series_Auth::connection()['account'] : '';
+            $message = $code === 401
+                ? sprintf('Microsoft Graph did not accept the connected sign-in%s (HTTP 401%s). Click Reconnect on Calendar → Series.', $who !== '' ? " ({$who})" : '', $detail !== '' ? ', ' . $detail : '')
+                : sprintf(
+                    'Microsoft Graph refused to write to %s as %s (HTTP 403%s). That account needs edit rights on the mailbox calendar: in Exchange give it Editor (or delegate) permission on the calendar folder, or Full Access to the mailbox, and make sure the sign-in granted Calendars.ReadWrite.Shared. See docs/calendar-recurring-series.md.',
+                    $mailbox !== '' ? $mailbox : 'the mailbox',
+                    $who !== '' ? $who : 'the connected account',
+                    $detail !== '' ? ', ' . $detail : ''
+                );
+            return new WP_Error('graph_permission', $message, $data);
+        }
         if ($code === 401 || $code === 403) {
             $message = sprintf(
-                'Microsoft Graph refused to write to %s (HTTP %d%s). The PTA Tools app registration needs the Calendars.ReadWrite application permission for this mailbox: either grant it in Entra with admin consent, or assign the Exchange "Application Calendars.ReadWrite" role scoped to this mailbox. If you use an application access policy or RBAC scope, check the mailbox is inside it. See docs/calendar-recurring-series.md.',
+                'Microsoft Graph refused to write to %s (HTTP %d%s). In app-only mode the PTA Tools app registration needs the Calendars.ReadWrite application permission for this mailbox: either grant it in Entra with admin consent, or assign the Exchange "Application Calendars.ReadWrite" role scoped to this mailbox. If you use an application access policy or RBAC scope, check the mailbox is inside it. See docs/calendar-recurring-series.md.',
                 $mailbox !== '' ? $mailbox : 'the mailbox',
                 (int) $code,
                 $detail !== '' ? ', ' . $detail : ''

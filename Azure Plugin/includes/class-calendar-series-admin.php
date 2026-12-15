@@ -6,8 +6,13 @@
  *   azure_calendar_series_delete   delete a series (Outlook + posts)
  *   azure_calendar_series_resolve  push the plugin version / accept Outlook's
  *   azure_calendar_series_check    read-only Graph permission check
+ *   azure_calendar_series_connect  start the delegated Microsoft sign-in (PKCE)
+ *   azure_calendar_series_oauth    sign-in redirect back (state-checked, single use)
+ *   azure_calendar_series_disconnect  delete the stored delegated tokens
+ *   azure_calendar_series_mode     delegated (default) or app-only
  *
- * Administrators only (manage_options); every form carries its own nonce.
+ * Administrators only (manage_options); every form carries its own nonce,
+ * and the OAuth redirect is bound to the admin who started it by its state.
  * A save that needs confirmation (Outlook single-date changes would be
  * discarded, or volunteer sign-ups would be removed) returns to the form
  * with the submitted values and the matching checkbox.
@@ -30,6 +35,12 @@ class Azure_Calendar_Series_Admin {
         add_action('admin_post_azure_calendar_series_delete', array($this, 'handle_delete'));
         add_action('admin_post_azure_calendar_series_resolve', array($this, 'handle_resolve'));
         add_action('admin_post_azure_calendar_series_check', array($this, 'handle_check'));
+        add_action('admin_post_azure_calendar_series_connect', array($this, 'handle_connect'));
+        add_action('admin_post_azure_calendar_series_oauth', array($this, 'handle_oauth'));
+        add_action('admin_post_nopriv_azure_calendar_series_oauth', array($this, 'handle_oauth_signed_out'));
+        add_action('admin_post_azure_calendar_series_disconnect', array($this, 'handle_disconnect'));
+        add_action('admin_post_azure_calendar_series_mode', array($this, 'handle_mode'));
+        add_action('admin_notices', array($this, 'reconnect_notice'));
     }
 
     public static function page_url(array $args = array()) {
@@ -187,11 +198,87 @@ class Azure_Calendar_Series_Admin {
         check_admin_referer('azure_calendar_series_check');
         $mapping_id = isset($_POST['mapping_id']) ? absint($_POST['mapping_id']) : 0;
         $check = $this->manager()->check_access($mapping_id);
-        $details = array();
-        if (!empty($check['roles'])) {
-            $details[] = sprintf(__('Application roles in the token: %s', 'azure-plugin'), implode(', ', $check['roles']));
+        $this->done($check['ok'] ? 'success' : 'error', $check['message'], (array) ($check['details'] ?? array()));
+    }
+
+    public function handle_connect() {
+        $this->require_admin();
+        check_admin_referer('azure_calendar_series_connect');
+        $url = (new Azure_Calendar_Series_Auth())->begin_authorization(get_current_user_id());
+        if (is_wp_error($url)) {
+            $this->done('error', $url->get_error_message());
         }
-        $this->done($check['ok'] ? 'success' : 'error', $check['message'], $details);
+        wp_redirect($url);
+        exit;
+    }
+
+    public function handle_oauth() {
+        $this->require_admin();
+        $get = wp_unslash($_GET);
+        $result = (new Azure_Calendar_Series_Auth())->complete_authorization(
+            (string) ($get['state'] ?? ''),
+            (string) ($get['code'] ?? ''),
+            sanitize_key((string) ($get['error'] ?? '')),
+            (string) ($get['error_description'] ?? ''),
+            get_current_user_id()
+        );
+        if (is_wp_error($result)) {
+            $this->done('error', $result->get_error_message());
+        }
+        $this->done('success', sprintf(
+            /* translators: %s: Microsoft account */
+            __('Connected to Microsoft as %s. Calendar series are written as this account.', 'azure-plugin'),
+            $result['account'] !== '' ? $result['account'] : __('the signed-in account', 'azure-plugin')
+        ));
+    }
+
+    public function handle_oauth_signed_out() {
+        wp_die(esc_html__('Your WordPress session ended during the Microsoft sign-in. Sign in to WordPress and click Connect again.', 'azure-plugin'), 403);
+    }
+
+    public function handle_disconnect() {
+        $this->require_admin();
+        check_admin_referer('azure_calendar_series_disconnect');
+        (new Azure_Calendar_Series_Auth())->disconnect();
+        $this->done('success', __('Disconnected. The stored Microsoft tokens were deleted. To also remove the app\'s access on the Microsoft side, remove it under My Apps or Enterprise applications.', 'azure-plugin'));
+    }
+
+    public function handle_mode() {
+        $this->require_admin();
+        check_admin_referer('azure_calendar_series_mode');
+        $mode = isset($_POST['mode']) ? sanitize_key(wp_unslash($_POST['mode'])) : 'delegated';
+        Azure_Calendar_Series_Auth::set_mode($mode);
+        $this->done('success', Azure_Calendar_Series_Auth::mode() === 'app'
+            ? __('Calendar series now use the app-only token (Calendars.ReadWrite application permission).', 'azure-plugin')
+            : __('Calendar series now use the connected Microsoft account (delegated).', 'azure-plugin'));
+    }
+
+    /**
+     * Admin notice on PTA Tools screens when the delegated sign-in needs
+     * reconnecting, with the Reconnect button right there.
+     */
+    public function reconnect_notice() {
+        if (!current_user_can('manage_options') || Azure_Calendar_Series_Auth::mode() !== 'delegated') {
+            return;
+        }
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        if ($screen && strpos((string) $screen->id, 'azure-plugin') === false) {
+            return;
+        }
+        $conn = Azure_Calendar_Series_Auth::connection();
+        if ($conn['status'] !== 'needs_reconnect') {
+            return;
+        }
+        echo '<div class="notice notice-error"><p><strong>' . esc_html__('Calendar series: Microsoft sign-in needs reconnecting.', 'azure-plugin') . '</strong> ';
+        echo esc_html(sprintf(
+            __('The sign-in for %1$s expired or was revoked (%2$s). Series cannot be saved to Outlook until an administrator reconnects.', 'azure-plugin'),
+            $conn['account'] !== '' ? $conn['account'] : __('the connected account', 'azure-plugin'),
+            $conn['last_error'] !== '' ? $conn['last_error'] : __('no reason given', 'azure-plugin')
+        ));
+        echo '</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin:0 0 8px;">';
+        echo '<input type="hidden" name="action" value="azure_calendar_series_connect">';
+        wp_nonce_field('azure_calendar_series_connect');
+        echo '<button type="submit" class="button button-primary">' . esc_html__('Reconnect', 'azure-plugin') . '</button></form></div>';
     }
 
     /**

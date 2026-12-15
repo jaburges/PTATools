@@ -16,6 +16,7 @@ class Fake_Exchange {
     public $masters = array();
     public $calls = array();
     public $forbid = false;
+    public $can_edit = true;
     private $next = 1;
 
     public function handle($method, $url, array $body) {
@@ -32,7 +33,7 @@ class Fake_Exchange {
             return array(201, array('id' => $id, 'iCalUId' => 'uid-' . $id));
         }
         if ($method === 'GET' && preg_match('~/calendars/([^/]+)$~', $path, $cal)) {
-            return array(200, array('id' => rawurldecode($cal[1]), 'name' => 'Calendar', 'canEdit' => true));
+            return array(200, array('id' => rawurldecode($cal[1]), 'name' => 'Calendar', 'canEdit' => $this->can_edit));
         }
         if ($method === 'GET' && preg_match('~/calendars/[^/]+/calendarView$~', $path)) {
             return array(200, array('value' => $this->calendar_view()));

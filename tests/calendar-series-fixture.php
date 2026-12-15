@@ -108,6 +108,8 @@ require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-auth.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-graph-api.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-mapping-manager.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-sync-engine.php';
+require_once AZURE_PLUGIN_PATH . 'includes/class-token-crypto.php';
+require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-series-auth.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-series-graph.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-calendar-series-manager.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-volunteer-signup.php';
@@ -195,11 +197,13 @@ class Fake_Series_Auth {
 /** The fake mailbox is wired in at the transport seam. */
 class Test_Series_Graph extends Azure_Calendar_Series_Graph {
     public $exchange;
+    public $headers = array();
     public function __construct($auth, Fake_Exchange $exchange) {
         parent::__construct($auth);
         $this->exchange = $exchange;
     }
     protected function send($url, array $args) {
+        $this->headers[] = $args['headers'] ?? array();
         $body = isset($args['body']) ? json_decode($args['body'], true) : array();
         list($code, $data) = $this->exchange->handle($args['method'], $url, (array) $body);
         return array('code' => $code, 'body' => $data ? json_encode($data) : '', 'headers' => array());
