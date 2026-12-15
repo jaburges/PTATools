@@ -30,6 +30,12 @@ function delete_post_meta($id, $key) { unset(WP_Shim::$post_meta[$id][$key]); re
 function taxonomy_exists($t) { return true; }
 function wp_set_object_terms($id, $terms, $tax, $append = false) { $GLOBALS['sp_terms'][$id] = (array) $terms; return true; }
 function wp_get_object_terms($id, $tax, $args = array()) { return $GLOBALS['sp_terms'][$id] ?? array(); }
+// Azure_Volunteer_Signup::get_instance() registers these; the trash/untrash
+// shims below call its hook handlers the way WordPress would.
+if (!function_exists('add_shortcode')) { function add_shortcode($tag, $cb) { return true; } }
+if (!function_exists('add_rewrite_endpoint')) { function add_rewrite_endpoint($name, $places, $qv = true) { return true; } }
+if (!defined('EP_ROOT')) { define('EP_ROOT', 64); }
+if (!defined('EP_PAGES')) { define('EP_PAGES', 4096); }
 
 $GLOBALS['sp_posts'] = array();
 $GLOBALS['sp_terms'] = array();
@@ -67,16 +73,13 @@ function wp_trash_post($id) {
         return false;
     }
     $GLOBALS['sp_posts'][$id]['post_status'] = 'trash';
-    // Mirrors Azure_Volunteer_Signup::on_event_trashed, hooked to wp_trash_post.
-    Azure_Volunteer_Signup::delete_sheets_for_event($id);
+    Azure_Volunteer_Signup::get_instance()->on_event_trashed($id);
     return get_post($id);
 }
 function wp_untrash_post($id) {
     $id = (int) $id;
     $GLOBALS['sp_posts'][$id]['post_status'] = 'draft';
-    // Mirrors Azure_Volunteer_Signup::on_event_untrashed.
-    Azure_Volunteer_Signup::set_instance_status_for_event($id, 'open');
-    Azure_Volunteer_Signup::on_event_synced($id);
+    Azure_Volunteer_Signup::get_instance()->on_event_untrashed($id);
     return get_post($id);
 }
 function get_posts($args = array()) {
@@ -294,12 +297,12 @@ function sp_add_volunteer_template($calendar_id, $master) {
     return $template_id;
 }
 
-/** Dated (non-template) sheets: event_id => [sheet ids]. */
+/** Live dated (non-template) sheets: event_id => [sheet ids]. */
 function sp_sheets_by_event() {
     global $wpdb;
     $out = array();
     foreach ($wpdb->tables['wp_azure_volunteer_sheets'] as $row) {
-        if (empty($row['is_template'])) {
+        if (empty($row['is_template']) && ($row['status'] ?? '') !== 'trashed') {
             $out[(int) $row['pta_event_id']][] = (int) $row['id'];
         }
     }

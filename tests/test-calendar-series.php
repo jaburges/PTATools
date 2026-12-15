@@ -205,7 +205,8 @@ $t->check(isset($ex->last_call('PATCH')['body']['recurrence']), 're-including re
 $t->equals(array(), $result['notices'] ?? array('x'), 'Outlook brought it back');
 $t->equals('publish', get_post_status($jan15), 'the same Jan 15 post comes back from the trash');
 $t->equals(6, count(sp_sheets_by_event()), 'and the volunteer template gives it a fresh sheet');
-$t->equals(1, count($w['wpdb']->tables['wp_azure_volunteer_sheets']) - 6, 'one template, no duplicate sheets');
+$live_rows = array_filter($w['wpdb']->tables['wp_azure_volunteer_sheets'], function ($row) { return ($row['status'] ?? '') !== 'trashed'; });
+$t->equals(7, count($live_rows), 'one template and six dated sheets: no duplicates');
 
 // ---------------------------------------------------------------------
 // Outlook-side changes are recorded, not lost or silently applied
