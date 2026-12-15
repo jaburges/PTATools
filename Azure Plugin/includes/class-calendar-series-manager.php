@@ -1411,6 +1411,254 @@ class Azure_Calendar_Series_Manager {
     }
 
     // ---------------------------------------------------------------
+    // Preview (no writes)
+    // ---------------------------------------------------------------
+
+    /**
+     * What a create or edit would produce, without writing anything.
+     *
+     * Returns the generated dates, the excluded dates, US federal holidays
+     * that fall on remaining dates (as suggestions to exclude), existing
+     * events on the same calendar that overlap, and for an edit the dates
+     * that would be removed (with their volunteer sign-up counts) and any
+     * Outlook single-date changes the edit would discard.
+     *
+     * @param array $raw         Form-style input (merged onto the stored series when $existing_id is set).
+     * @param int   $existing_id Series being edited, or 0 for a new one.
+     * @return array
+     */
+    public function preview(array $raw, $existing_id = 0) {
+        $old = $existing_id ? self::get($existing_id) : null;
+        if ($existing_id && !$old) {
+            return array('valid' => false, 'errors' => 'That series no longer exists.');
+        }
+        $input = $old ? array_merge(self::as_input($old), $raw) : $raw;
+        $s = self::sanitize_input($input, $old);
+        $out = array('valid' => !is_wp_error($s));
+        if (is_wp_error($s)) {
+            $out['errors'] = $s->get_error_message();
+            $s = (array) ($s->get_error_data()['input'] ?? array());
+            if (empty($s['start_date']) || empty($s['end_date']) || empty($s['pattern_type'])) {
+                return $out;
+            }
+        }
+
+        $mapping_id = $old ? (int) $old['mapping_id'] : (int) ($s['mapping_id'] ?? 0);
+        $target = self::resolve_target($mapping_id);
+        $calendar_id = $old ? $old['outlook_calendar_id'] : (is_wp_error($target) ? '' : $target['calendar_id']);
+        if (!is_wp_error($target)) {
+            $out['calendar'] = array(
+                'mapping_id'  => $mapping_id,
+                'name'        => Azure_Calendar_Mapping_Manager::mapping_label($target['mapping']),
+                'mailbox'     => $target['mailbox'],
+                'mcp_control' => Azure_Calendar_Mapping_Manager::mcp_allowed($mapping_id),
+            );
+        }
+
+        $pattern = self::expand_dates($s);
+        $excluded = array_values(array_intersect((array) ($s['excluded_dates'] ?? array()), $pattern));
+        $live = array_values(array_diff($pattern, $excluded));
+        $out['pattern_dates'] = $pattern;
+        $out['excluded_dates'] = $excluded;
+        $out['occurrences'] = array();
+        foreach ($live as $date) {
+            $out['occurrences'][] = array(
+                'date'    => $date,
+                'weekday' => gmdate('l', strtotime($date . ' 12:00:00 UTC')),
+                'start'   => (string) ($s['start_time'] ?? ''),
+                'end'     => (string) ($s['end_time'] ?? ''),
+            );
+        }
+        $out['count'] = count($live);
+
+        $holidays = self::us_holidays($live);
+        $out['suggested_exclusions'] = array();
+        foreach ($live as $date) {
+            if (isset($holidays[$date])) {
+                $out['suggested_exclusions'][] = array('date' => $date, 'reason' => $holidays[$date] . ' (US federal holiday; check the school calendar)');
+            }
+        }
+        $out['overlaps'] = $calendar_id !== '' ? self::overlaps($s, $live, $calendar_id, $old ? (int) $old['id'] : 0) : array();
+
+        $out['needs_confirm'] = false;
+        $out['confirm_reasons'] = array();
+        if ($old) {
+            $readded = array_values(array_diff($old['excluded_dates'], $excluded));
+            $rewrite = self::schedule_changed($old, $s) || !empty($readded);
+            $impact = $this->removal_impact($old, $live);
+            $changes = array(
+                'schedule_rewrite'   => $rewrite,
+                'added_dates'        => array_values(array_diff($live, array_diff(self::expand_dates($old), $old['excluded_dates']))),
+                'removed_dates'      => array_values(array_filter($impact['dates'])),
+                'signups_on_removed' => $impact['signups'],
+            );
+            if ($rewrite) {
+                $instances = $this->list_instances($old, self::wider_range($old, $s + $old));
+                if (is_wp_error($instances)) {
+                    $changes['outlook_check'] = 'unavailable: ' . $instances->get_error_message();
+                } else {
+                    $changes['outlook_check'] = 'ok';
+                    $changes['outlook_exceptions_discarded'] = self::exceptions_in($instances, $old['timezone']);
+                    if ($changes['outlook_exceptions_discarded']) {
+                        $out['needs_confirm'] = true;
+                        $out['confirm_reasons'][] = count($changes['outlook_exceptions_discarded']) . ' single-date change(s) made in Outlook would be discarded.';
+                    }
+                }
+            }
+            if ($impact['signups'] > 0) {
+                $out['needs_confirm'] = true;
+                $out['confirm_reasons'][] = sprintf('%d removed date(s) have %d volunteer sign-up(s); their sheets would be deleted.', count($changes['removed_dates']), $impact['signups']);
+            }
+            $out['changes'] = $changes;
+        }
+        return $out;
+    }
+
+    /**
+     * What deleting a series would remove.
+     *
+     * @return array|WP_Error
+     */
+    public function delete_preview($id) {
+        $s = self::get($id);
+        if (!$s) {
+            return new WP_Error('not_found', 'That series no longer exists.');
+        }
+        $impact = $this->removal_impact($s, array());
+        return array(
+            'series_id'       => (int) $s['id'],
+            'title'           => $s['title'],
+            'mailbox'         => $s['mailbox_email'],
+            'outlook'         => $s['series_master_id'] !== '' ? 'The whole series is deleted from the mailbox calendar.' : 'Not in Outlook.',
+            'website_events'  => count($impact['post_ids']),
+            'dates'           => array_values(array_filter($impact['dates'])),
+            'signups_lost'    => $impact['signups'],
+            'kept'            => 'Volunteer series templates are kept.',
+        );
+    }
+
+    /**
+     * Existing events on the same calendar whose time overlaps an occurrence.
+     *
+     * @return array<int,array{date:string,event_id:int,title:string,start:string,end:string}>
+     */
+    private static function overlaps(array $s, array $dates, $calendar_id, $own_series_id) {
+        if (empty($dates) || empty($s['start_time']) || empty($s['end_time']) || !function_exists('get_posts')) {
+            return array();
+        }
+        $wanted = array_flip($dates);
+        $wp_tz = new DateTimeZone(azure_wp_timezone_string() ?: 'UTC');
+        $series_tz = new DateTimeZone($s['timezone'] ?: self::DEFAULT_TIMEZONE);
+        $ids = get_posts(array(
+            'post_type'      => 'pta_event',
+            'post_status'    => array('publish', 'future', 'private'),
+            'posts_per_page' => -1,
+            'fields'         => 'ids',
+            'no_found_rows'  => true,
+            'meta_key'       => '_outlook_calendar_id',
+            'meta_value'     => (string) $calendar_id,
+            'meta_query'     => array(array(
+                'key'     => '_EventStartDate',
+                'value'   => array(reset($dates) . ' 00:00:00', end($dates) . ' 23:59:59'),
+                'compare' => 'BETWEEN',
+                'type'    => 'DATETIME',
+            )),
+        ));
+        $out = array();
+        foreach ((array) $ids as $post_id) {
+            if ($own_series_id && (int) get_post_meta($post_id, '_pta_series_id', true) === $own_series_id) {
+                continue;
+            }
+            $start = (string) get_post_meta($post_id, '_EventStartDate', true);
+            $end = (string) get_post_meta($post_id, '_EventEndDate', true) ?: $start;
+            if ($start === '') {
+                continue;
+            }
+            try {
+                $ev_start = new DateTime($start, $wp_tz);
+                $ev_end = new DateTime($end, $wp_tz);
+            } catch (\Throwable $e) {
+                continue;
+            }
+            $ev_start->setTimezone($series_tz);
+            $ev_end->setTimezone($series_tz);
+            $date = $ev_start->format('Y-m-d');
+            if (!isset($wanted[$date])) {
+                continue;
+            }
+            if ($ev_start->format('H:i') < $s['end_time'] && $ev_end->format('H:i') > $s['start_time']) {
+                $out[] = array(
+                    'date'     => $date,
+                    'event_id' => (int) $post_id,
+                    'title'    => function_exists('get_the_title') ? (string) get_the_title($post_id) : '',
+                    'start'    => $ev_start->format('H:i'),
+                    'end'      => $ev_end->format('H:i'),
+                );
+            }
+        }
+        usort($out, function ($a, $b) {
+            return strcmp($a['date'] . $a['start'], $b['date'] . $b['start']);
+        });
+        return $out;
+    }
+
+    /**
+     * US federal holidays (observed dates are not shifted) for the years
+     * covering $dates.
+     *
+     * @param string[] $dates
+     * @return array<string,string> Y-m-d => name
+     */
+    public static function us_holidays(array $dates) {
+        $years = array();
+        foreach ($dates as $date) {
+            $years[(int) substr((string) $date, 0, 4)] = true;
+        }
+        $out = array();
+        foreach (array_keys($years) as $y) {
+            $nth = function ($phrase) use ($y) {
+                return (new DateTimeImmutable($phrase . ' ' . $y, new DateTimeZone('UTC')))->format('Y-m-d');
+            };
+            $list = array(
+                sprintf('%04d-01-01', $y)          => "New Year's Day",
+                $nth('third monday of january')    => 'Martin Luther King Jr. Day',
+                $nth('third monday of february')   => "Presidents' Day",
+                $nth('last monday of may')         => 'Memorial Day',
+                sprintf('%04d-06-19', $y)          => 'Juneteenth',
+                sprintf('%04d-07-04', $y)          => 'Independence Day',
+                $nth('first monday of september')  => 'Labor Day',
+                $nth('second monday of october')   => "Indigenous Peoples' Day / Columbus Day",
+                sprintf('%04d-11-11', $y)          => 'Veterans Day',
+                $nth('fourth thursday of november') => 'Thanksgiving Day',
+                sprintf('%04d-12-25', $y)          => 'Christmas Day',
+            );
+            $out += $list;
+        }
+        return $out;
+    }
+
+    /**
+     * "Every 2 weeks on Monday, Friday" style summary.
+     */
+    public static function describe_pattern(array $s) {
+        $every = (int) $s['pattern_interval'];
+        $days = array_map('ucfirst', (array) $s['days_of_week']);
+        switch ($s['pattern_type']) {
+            case 'absoluteMonthly':
+                $unit = $every === 1 ? __('Monthly', 'azure-plugin') : sprintf(__('Every %d months', 'azure-plugin'), $every);
+                return sprintf(__('%1$s on day %2$d', 'azure-plugin'), $unit, (int) $s['day_of_month']);
+            case 'relativeMonthly':
+                $unit = $every === 1 ? __('Monthly', 'azure-plugin') : sprintf(__('Every %d months', 'azure-plugin'), $every);
+                return sprintf(__('%1$s on the %2$s %3$s', 'azure-plugin'), $unit, $s['week_index'], implode(', ', $days));
+            case 'weekly':
+                $unit = $every === 1 ? __('Weekly', 'azure-plugin') : sprintf(__('Every %d weeks', 'azure-plugin'), $every);
+                return sprintf(__('%1$s on %2$s', 'azure-plugin'), $unit, implode(', ', $days));
+            default:
+                return (string) $s['pattern_type'];
+        }
+    }
+
+    // ---------------------------------------------------------------
     // Misc
     // ---------------------------------------------------------------
 

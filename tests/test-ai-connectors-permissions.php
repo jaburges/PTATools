@@ -68,7 +68,7 @@ $shop_tools_expected = sorted(array_merge($base, $media, $reports_read, $reports
 
 setup_site();
 $every = sorted(array_keys(Azure_AI_Connectors_Registry::all()));
-$t->equals(45, count($every), 'the tool set has 45 tools');
+$t->equals(52, count($every), 'the tool set has 52 tools (45 plus 7 calendar series tools)');
 $t->check(!in_array('pta_set_module', $every, true), 'there is no tool for switching modules');
 foreach (array_merge($reports_read, $reports_edit, $products, $catalog_read, $catalog_edit, $fields, $stripe, $media) as $name) {
     $t->check(in_array($name, $every, true), "{$name} is registered");

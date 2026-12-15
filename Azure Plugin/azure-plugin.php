@@ -682,6 +682,7 @@ class AzurePlugin {
                     // early when it does.
                     $this->sync_azuread_role();
                     $this->migrate_sso_default_role();
+                    $this->ensure_event_manager_role();
 
                     // v3.147.6: Multiple Roles is baked into the container
                     // image. wp-admin installs vanish on the next revision,
@@ -1246,6 +1247,7 @@ class AzurePlugin {
                     'class-calendar-sync-ajax.php',
                     'class-token-crypto.php',
                     'class-calendar-series-auth.php',
+                    'class-calendar-series-roles.php',
                     'class-calendar-series-graph.php',
                     'class-calendar-series-manager.php',
                     'class-calendar-series-admin.php',
@@ -2248,6 +2250,21 @@ class AzurePlugin {
      */
     private function create_azuread_role() {
         $this->sync_azuread_role();
+        $this->ensure_event_manager_role();
+    }
+
+    /**
+     * Event Manager role (calendar series without full admin). Idempotent:
+     * leaves an existing role and any capability an admin removed alone.
+     */
+    private function ensure_event_manager_role() {
+        $file = AZURE_PLUGIN_PATH . 'includes/class-calendar-series-roles.php';
+        if (!class_exists('Azure_Calendar_Series_Roles') && file_exists($file)) {
+            require_once $file;
+        }
+        if (class_exists('Azure_Calendar_Series_Roles')) {
+            Azure_Calendar_Series_Roles::ensure();
+        }
     }
 
     /**

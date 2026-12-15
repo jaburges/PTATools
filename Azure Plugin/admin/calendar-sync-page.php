@@ -186,6 +186,12 @@ $frequency_labels = array(
         <p class="description">
             <?php esc_html_e('Each row maps one Outlook calendar to one or more event categories. Events pulled from that calendar are tagged with the chosen category.', 'azure-plugin'); ?>
         </p>
+        <p class="description">
+            <?php esc_html_e('Allow MCP control (administrators only, off by default) lets AI assistants connected through PTA Tools MCP create and change recurring series on that calendar. With it off they can still list and preview. People on the Calendar → Series tab are not affected.', 'azure-plugin'); ?>
+        </p>
+        <?php if (isset($_GET['mcp_saved'])): ?>
+            <div class="notice notice-success inline"><p><?php echo $_GET['mcp_saved'] === 'on' ? esc_html__('MCP control turned on for that calendar.', 'azure-plugin') : esc_html__('MCP control turned off for that calendar.', 'azure-plugin'); ?></p></div>
+        <?php endif; ?>
 
         <div class="calendar-mappings-actions" style="display:flex; gap:8px; flex-wrap:wrap; margin:12px 0;">
             <button type="button" class="button button-primary" id="add-calendar-mapping" <?php disabled(!$calendar_authenticated); ?>>
@@ -219,6 +225,7 @@ $frequency_labels = array(
                         <th><?php esc_html_e('PTA Category', 'azure-plugin'); ?></th>
                         <th style="width:180px;"><?php esc_html_e('Schedule', 'azure-plugin'); ?></th>
                         <th style="width:160px;"><?php esc_html_e('Last Sync', 'azure-plugin'); ?></th>
+                        <th style="width:150px;" title="<?php esc_attr_e('Let AI assistants (PTA Tools MCP) create and change recurring series on this calendar. Off by default. The Series tab is not affected.', 'azure-plugin'); ?>"><?php esc_html_e('Allow MCP control', 'azure-plugin'); ?></th>
                         <th style="width:160px;"><?php esc_html_e('Actions', 'azure-plugin'); ?></th>
                     </tr>
                 </thead>
@@ -303,6 +310,24 @@ $frequency_labels = array(
                                     <?php echo esc_html(date_i18n('M j, Y g:i a', strtotime($mapping->last_sync))); ?>
                                 <?php else: ?>
                                     <em style="color:#999;"><?php esc_html_e('Never', 'azure-plugin'); ?></em>
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <?php $mcp_on = Azure_Calendar_Mapping_Manager::mcp_allowed((int) $mapping->id); ?>
+                                <?php if (current_user_can('manage_options')): ?>
+                                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" class="mapping-mcp-form" style="margin:0;">
+                                        <input type="hidden" name="action" value="azure_calendar_mapping_mcp">
+                                        <input type="hidden" name="mapping_id" value="<?php echo esc_attr($mapping->id); ?>">
+                                        <input type="hidden" name="allowed" value="<?php echo $mcp_on ? '0' : '1'; ?>">
+                                        <?php wp_nonce_field('azure_calendar_mapping_mcp_' . (int) $mapping->id); ?>
+                                        <label class="switch" title="<?php echo esc_attr($mcp_on ? __('On: AI assistants may change series here. Click to turn off.', 'azure-plugin') : __('Off: AI assistants can only read and preview series here. Click to turn on.', 'azure-plugin')); ?>">
+                                            <input type="checkbox" class="mapping-mcp-toggle" <?php checked($mcp_on); ?> onchange="this.form.submit()">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span style="font-size:12px;color:#646970;"><?php echo $mcp_on ? esc_html__('On', 'azure-plugin') : esc_html__('Off', 'azure-plugin'); ?></span>
+                                    </form>
+                                <?php else: ?>
+                                    <?php echo $mcp_on ? esc_html__('On', 'azure-plugin') : esc_html__('Off', 'azure-plugin'); ?>
                                 <?php endif; ?>
                             </td>
                             <td>

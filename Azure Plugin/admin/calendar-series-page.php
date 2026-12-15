@@ -14,10 +14,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-if (!current_user_can('manage_options')) {
-    echo '<div class="notice notice-error"><p>' . esc_html__('Only administrators can manage calendar series.', 'azure-plugin') . '</p></div>';
+if (!class_exists('Azure_Calendar_Series_Roles') || !Azure_Calendar_Series_Roles::can_manage()) {
+    echo '<div class="notice notice-error"><p>' . esc_html__('You need the Event Manager role (or administrator access) to manage calendar series.', 'azure-plugin') . '</p></div>';
     return;
 }
+$is_series_admin = Azure_Calendar_Series_Roles::can_administer();
 
 if (!class_exists('Azure_Calendar_Series_Manager') || !class_exists('Azure_Calendar_Mapping_Manager')) {
     echo '<div class="notice notice-error"><p>' . esc_html__('The calendar series module is not loaded.', 'azure-plugin') . '</p></div>';
@@ -47,6 +48,11 @@ $day_labels = array(
     'saturday' => __('Sat', 'azure-plugin'),
 );
 
+$mcp_badge = function ($mapping_id) {
+    $on = Azure_Calendar_Mapping_Manager::mcp_allowed((int) $mapping_id);
+    return '<span class="azure-series-mcp ' . ($on ? 'is-on' : 'is-off') . '" style="display:inline-block;font-size:11px;padding:1px 6px;border-radius:3px;background:' . ($on ? '#e6f4ea;color:#1f6e2a' : '#f0f0f1;color:#50575e') . ';">'
+        . esc_html($on ? __('MCP control on', 'azure-plugin') : __('MCP control off', 'azure-plugin')) . '</span>';
+};
 $mapping_label = function ($mapping_id) use ($mapping_by_id) {
     $m = $mapping_by_id[(int) $mapping_id] ?? null;
     if (!$m) {
@@ -74,6 +80,20 @@ $mapping_label = function ($mapping_id) use ($mapping_by_id) {
 $series_mode = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Series_Auth::mode() : 'delegated';
 $connection  = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Series_Auth::connection() : array('status' => 'disconnected', 'account' => '', 'scopes' => array(), 'connected_at' => '', 'last_error' => '', 'key_source' => '');
 ?>
+<?php if (!$is_series_admin): ?>
+<div class="azure-card">
+    <h2><?php esc_html_e('Microsoft connection', 'azure-plugin'); ?></h2>
+    <p>
+        <?php if ($series_mode === 'app'): ?>
+            <?php esc_html_e('Series are saved to Outlook with the site\'s app registration.', 'azure-plugin'); ?>
+        <?php elseif ($connection['status'] === 'connected'): ?>
+            <?php echo esc_html(sprintf(__('Series are saved to Outlook through the shared Microsoft sign-in (%s), connected by an administrator. You do not need your own Microsoft or Exchange access.', 'azure-plugin'), $connection['account'])); ?>
+        <?php else: ?>
+            <strong style="color:#b32d2e;"><?php esc_html_e('The shared Microsoft sign-in is not connected or needs reconnecting. Ask an administrator to reconnect it on Calendar → Series; until then series cannot be saved to Outlook.', 'azure-plugin'); ?></strong>
+        <?php endif; ?>
+    </p>
+</div>
+<?php else: ?>
 <div class="azure-card">
     <h2><?php esc_html_e('Microsoft connection for series', 'azure-plugin'); ?></h2>
     <?php if ($series_mode === 'delegated'): ?>
@@ -121,7 +141,9 @@ $connection  = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Serie
         </select>
         <button type="submit" class="button"><?php esc_html_e('Save mode', 'azure-plugin'); ?></button>
     </form>
+    <p class="description"><?php esc_html_e('Everyone who manages series, including Event Managers and AI assistants, saves through this one sign-in; nobody else needs their own Microsoft access or sees the tokens. Which calendars AI assistants may change is set per calendar under Calendar → Sync (Allow MCP control).', 'azure-plugin'); ?></p>
 </div>
+<?php endif; ?>
 
 <div class="azure-card">
     <h2><?php esc_html_e('Recurring series', 'azure-plugin'); ?></h2>
@@ -210,6 +232,69 @@ if ($is_new || $edit_id):
         </div>
     <?php endif; ?>
 
+    <?php $preview = $state_matches ? ($form_state['preview'] ?? null) : null; ?>
+    <?php if (is_array($preview)): ?>
+        <div class="azure-series-preview" style="border:1px solid #c3c4c7;border-left:4px solid #2271b1;background:#f6f7f7;padding:10px 14px;margin:10px 0 16px;">
+            <h3 style="margin:4px 0 8px;"><?php esc_html_e('Preview — nothing has been saved', 'azure-plugin'); ?></h3>
+            <?php if (empty($preview['valid'])): ?>
+                <p style="color:#b32d2e;"><?php echo esc_html((string) ($preview['errors'] ?? '')); ?></p>
+            <?php endif; ?>
+            <?php if (!empty($preview['pattern_dates'])): ?>
+                <p><strong><?php echo esc_html(sprintf(_n('%d date', '%d dates', (int) ($preview['count'] ?? 0), 'azure-plugin'), (int) ($preview['count'] ?? 0))); ?></strong>
+                    <?php if (!empty($preview['excluded_dates'])): ?>
+                        <?php echo esc_html(sprintf(_n('(%d excluded)', '(%d excluded)', count($preview['excluded_dates']), 'azure-plugin'), count($preview['excluded_dates']))); ?>
+                    <?php endif; ?>
+                </p>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                    <?php
+                    $excluded_set = array_flip((array) $preview['excluded_dates']);
+                    $holiday_set = array();
+                    foreach ((array) ($preview['suggested_exclusions'] ?? array()) as $h) {
+                        $holiday_set[$h['date']] = $h['reason'];
+                    }
+                    foreach ((array) $preview['pattern_dates'] as $date):
+                        $is_ex = isset($excluded_set[$date]);
+                        $is_hol = isset($holiday_set[$date]);
+                        $style = $is_ex ? 'background:#fcf0f1;color:#8a2424;text-decoration:line-through;' : ($is_hol ? 'background:#fcf9e8;color:#614200;border-color:#dba617;' : 'background:#fff;');
+                        ?>
+                        <span title="<?php echo esc_attr($is_hol ? $holiday_set[$date] : ($is_ex ? __('Excluded', 'azure-plugin') : '')); ?>" style="border:1px solid #dcdcde;border-radius:3px;padding:2px 6px;font-size:12px;<?php echo esc_attr($style); ?>">
+                            <?php echo esc_html(gmdate('D M j, Y', strtotime($date . ' 12:00:00 UTC'))); ?>
+                        </span>
+                    <?php endforeach; ?>
+                </div>
+                <p class="description"><?php esc_html_e('Struck through: excluded. Yellow: a US federal holiday that is still in the series — check the school calendar and add it to Excluded dates if there is no school.', 'azure-plugin'); ?></p>
+            <?php endif; ?>
+            <?php if (!empty($preview['suggested_exclusions'])): ?>
+                <ul style="list-style:disc;margin-left:20px;">
+                    <?php foreach ($preview['suggested_exclusions'] as $h): ?>
+                        <li><?php echo esc_html($h['date'] . ' — ' . $h['reason']); ?></li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+            <?php if (!empty($preview['overlaps'])): ?>
+                <p><strong><?php esc_html_e('Overlaps with other events on this calendar:', 'azure-plugin'); ?></strong></p>
+                <ul style="list-style:disc;margin-left:20px;">
+                    <?php foreach ($preview['overlaps'] as $o): ?>
+                        <li><?php echo esc_html(sprintf('%s %s–%s %s', $o['date'], $o['start'], $o['end'], $o['title'])); ?></li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+            <?php if (!empty($preview['changes'])): $ch = $preview['changes']; ?>
+                <p>
+                    <?php if (!empty($ch['removed_dates'])): ?>
+                        <?php echo esc_html(sprintf(__('Removes %1$s (%2$d volunteer sign-ups).', 'azure-plugin'), implode(', ', $ch['removed_dates']), (int) $ch['signups_on_removed'])); ?>
+                    <?php endif; ?>
+                    <?php if (!empty($ch['added_dates'])): ?>
+                        <?php echo esc_html(sprintf(__('Adds %s.', 'azure-plugin'), implode(', ', $ch['added_dates']))); ?>
+                    <?php endif; ?>
+                    <?php if (!empty($ch['outlook_exceptions_discarded'])): ?>
+                        <?php echo esc_html(sprintf(__('Discards %d single-date change(s) made in Outlook.', 'azure-plugin'), count($ch['outlook_exceptions_discarded']))); ?>
+                    <?php endif; ?>
+                </p>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
+
     <form method="post" action="<?php echo esc_url($action_url); ?>" class="azure-series-form">
         <input type="hidden" name="action" value="azure_calendar_series_save">
         <input type="hidden" name="series_id" value="<?php echo esc_attr($edit_id); ?>">
@@ -225,7 +310,7 @@ if ($is_new || $edit_id):
                 <td>
                     <?php if ($stored): ?>
                         <input type="hidden" name="mapping_id" value="<?php echo esc_attr($stored['mapping_id']); ?>">
-                        <strong><?php echo esc_html($mapping_label($stored['mapping_id'])); ?></strong>
+                        <strong><?php echo esc_html($mapping_label($stored['mapping_id'])); ?></strong> <?php echo $mcp_badge($stored['mapping_id']); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts ?>
                         <p class="description"><?php esc_html_e('To move a series to another calendar, delete it and create it again there.', 'azure-plugin'); ?></p>
                     <?php else: ?>
                         <select id="series-mapping" name="mapping_id" required>
@@ -344,6 +429,7 @@ if ($is_new || $edit_id):
         </table>
 
         <p>
+            <button type="submit" name="preview" value="1" class="button" formnovalidate><?php esc_html_e('Preview dates', 'azure-plugin'); ?></button>
             <button type="submit" class="button button-primary"><?php echo $stored ? esc_html__('Save and update Outlook', 'azure-plugin') : esc_html__('Create in Outlook', 'azure-plugin'); ?></button>
             <a class="button" href="<?php echo esc_url(Azure_Calendar_Series_Admin::page_url()); ?>"><?php esc_html_e('Cancel', 'azure-plugin'); ?></a>
         </p>
@@ -482,7 +568,7 @@ if (!$is_new && !$edit_id):
                         <br><small><?php echo esc_html(sprintf(_n('%d date excluded', '%d dates excluded', count($s['excluded_dates']), 'azure-plugin'), count($s['excluded_dates']))); ?></small>
                     <?php endif; ?>
                 </td>
-                <td><?php echo esc_html($mapping_label($s['mapping_id'])); ?></td>
+                <td><?php echo esc_html($mapping_label($s['mapping_id'])); ?><br><?php echo $mcp_badge($s['mapping_id']); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts ?></td>
                 <td>
                     <?php if ($s['status'] === 'active' && $state_text === 'no changes'): ?>
                         <span style="color:#1f6e2a;"><?php esc_html_e('In sync', 'azure-plugin'); ?></span>

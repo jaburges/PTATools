@@ -47,7 +47,7 @@ $GLOBALS['azure_tab_mode'] = true;
            class="azure-tab-link <?php echo $active_tab === 'sync' ? 'active' : ''; ?>">
             <span class="dashicons dashicons-update"></span> <?php esc_html_e('Sync', 'azure-plugin'); ?>
         </a>
-        <?php if (current_user_can('manage_options')): ?>
+        <?php if (class_exists('Azure_Calendar_Series_Roles') && Azure_Calendar_Series_Roles::can_manage()): ?>
         <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=series')); ?>"
            class="azure-tab-link <?php echo $active_tab === 'series' ? 'active' : ''; ?>">
             <span class="dashicons dashicons-backup"></span> <?php esc_html_e('Series', 'azure-plugin'); ?>
