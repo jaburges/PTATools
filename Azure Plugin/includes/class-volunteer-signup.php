@@ -189,17 +189,18 @@ class Azure_Volunteer_Signup {
         return $groups;
     }
 
-    public static function get_sheet($id) {
+    /** Request locking reads only inside a transaction, in sheet → activities → signups order. */
+    public static function get_sheet($id, $lock = false) {
         global $wpdb;
         $t = Azure_Database::get_table_name('volunteer_sheets');
-        return $t ? $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t} WHERE id = %d", $id)) : null;
+        return $t ? $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t} WHERE id = %d" . ($lock ? ' FOR UPDATE' : ''), $id)) : null;
     }
 
-    public static function get_activities($sheet_id) {
+    public static function get_activities($sheet_id, $lock = false) {
         global $wpdb;
         $t = Azure_Database::get_table_name('volunteer_activities');
         return $t ? $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM {$t} WHERE sheet_id = %d ORDER BY sort_order ASC, id ASC",
+            "SELECT * FROM {$t} WHERE sheet_id = %d ORDER BY sort_order ASC, id ASC" . ($lock ? ' FOR UPDATE' : ''),
             $sheet_id
         )) : array();
     }
@@ -928,7 +929,7 @@ class Azure_Volunteer_Signup {
      * @param string[] $keys
      * @return object[]
      */
-    public static function get_templates_for_series_keys(array $keys) {
+    public static function get_templates_for_series_keys(array $keys, $lock = false) {
         global $wpdb;
         $t = Azure_Database::get_table_name('volunteer_sheets');
         $keys = array_values(array_filter($keys));
@@ -937,7 +938,7 @@ class Azure_Volunteer_Signup {
         }
         $placeholders = implode(',', array_fill(0, count($keys), '%s'));
         $sql = "SELECT * FROM {$t} WHERE is_template = 1 AND status <> 'trashed' AND series_key IN ({$placeholders})";
-        return $wpdb->get_results($wpdb->prepare($sql, $keys)) ?: array();
+        return $wpdb->get_results($wpdb->prepare($sql . ($lock ? ' FOR UPDATE' : ''), $keys)) ?: array();
     }
 
     public static function refresh_instance_from_event($event_id) {
@@ -1015,6 +1016,9 @@ class Azure_Volunteer_Signup {
             $template_id,
             $event_id
         ));
+        if (!empty($wpdb->last_error)) {
+            return 0;
+        }
         if ($existing) {
             return (int) $existing;
         }
@@ -1023,7 +1027,7 @@ class Azure_Volunteer_Signup {
             return 0;
         }
         $sheet_title = trim((string) ($template->title ?? ''));
-        $wpdb->insert($t, array(
+        $inserted = $wpdb->insert($t, array(
             'title'               => $sheet_title !== '' ? $sheet_title : $meta['title'],
             'description'         => (string) ($template->description ?? ''),
             'pta_event_id'        => $event_id,
@@ -1044,11 +1048,10 @@ class Azure_Volunteer_Signup {
             'created_by'          => (int) ($template->created_by ?? 0),
         ));
         $instance_id = (int) $wpdb->insert_id;
-        if (!$instance_id) {
+        if ($inserted !== 1 || !$instance_id) {
             return 0;
         }
-        self::copy_activities((int) $template->id, $instance_id, $meta['event_date']);
-        return $instance_id;
+        return self::copy_activities($template_id, $instance_id, $meta['event_date']) ? $instance_id : 0;
     }
 
     /**
@@ -1079,12 +1082,15 @@ class Azure_Volunteer_Signup {
         global $wpdb;
         $activities_t = Azure_Database::get_table_name('volunteer_activities');
         if (!$activities_t) {
-            return;
+            return false;
         }
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT * FROM {$activities_t} WHERE sheet_id = %d ORDER BY sort_order ASC, id ASC",
             (int) $from_sheet_id
         ));
+        if (!is_array($rows) || !empty($wpdb->last_error)) {
+            return false;
+        }
         foreach ((array) $rows as $row) {
             $slot_start = (string) ($row->slot_start ?? '');
             $slot_end   = (string) ($row->slot_end ?? '');
@@ -1092,7 +1098,7 @@ class Azure_Volunteer_Signup {
                 $slot_start = self::redate_slot_to_event($slot_start, $event_date);
                 $slot_end   = self::redate_slot_to_event($slot_end, $event_date);
             }
-            $wpdb->insert($activities_t, array(
+            $inserted = $wpdb->insert($activities_t, array(
                 'sheet_id'     => (int) $to_sheet_id,
                 'name'         => (string) $row->name,
                 'description'  => (string) ($row->description ?? ''),
@@ -1102,7 +1108,11 @@ class Azure_Volunteer_Signup {
                 'donate_prompt'=> empty($row->donate_prompt) ? 0 : 1,
                 'sort_order'   => (int) ($row->sort_order ?? 0),
             ));
+            if ($inserted !== 1) {
+                return false;
+            }
         }
+        return true;
     }
 
     /**
@@ -1340,7 +1350,7 @@ class Azure_Volunteer_Signup {
      * @param int $template_id
      * @return object[]
      */
-    public static function instances_for_template($template_id) {
+    public static function instances_for_template($template_id, $lock = false) {
         global $wpdb;
         $template_id = (int) $template_id;
         $t = Azure_Database::get_table_name('volunteer_sheets');
@@ -1348,7 +1358,7 @@ class Azure_Volunteer_Signup {
             return array();
         }
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM {$t} WHERE template_id = %d AND is_template = 0",
+            "SELECT * FROM {$t} WHERE template_id = %d AND is_template = 0" . ($lock ? ' FOR UPDATE' : ''),
             $template_id
         ));
         $out = array();
@@ -2849,7 +2859,7 @@ class Azure_Volunteer_Signup {
      * @param object[] $activities
      * @return object[]
      */
-    public static function signups_for_activities($activities) {
+    public static function signups_for_activities($activities, $lock = false) {
         global $wpdb;
         $signups_t = Azure_Database::get_table_name('volunteer_signups');
         $ids = array();
@@ -2861,7 +2871,8 @@ class Azure_Volunteer_Signup {
         if (!$signups_t || !$ids || !isset($wpdb)) {
             return array();
         }
-        return (array) $wpdb->get_results("SELECT * FROM {$signups_t} WHERE activity_id IN (" . implode(',', $ids) . ") ORDER BY signed_up_at ASC, id ASC");
+        $sql = "SELECT * FROM {$signups_t} WHERE activity_id IN (" . implode(',', $ids) . ") ORDER BY signed_up_at ASC, id ASC";
+        return (array) $wpdb->get_results($sql . ($lock ? ' FOR UPDATE' : ''));
     }
 
     /**
@@ -3050,6 +3061,50 @@ class Azure_Volunteer_Signup {
         wp_send_json_error(array('message' => __('Please log in to volunteer.', 'azure-plugin')));
     }
 
+    /**
+     * A signup may have read the old slot before an MCP edit acquired its locks.
+     * Wait on the same sheet first, then recheck eligibility and capacity before
+     * writing. Keep email, account creation and other side effects outside.
+     */
+    private static function save_signup($act, $user_id, $size, $existing = null, $teen = false) {
+        global $wpdb;
+        $activities = Azure_Database::get_table_name('volunteer_activities');
+        $signups = Azure_Database::get_table_name('volunteer_signups');
+        if ($wpdb->query('START TRANSACTION') === false) {
+            return false;
+        }
+        $committed = false;
+        try {
+            $sheet = self::get_sheet((int) $act->sheet_id, true);
+            if (!$sheet || !empty($sheet->is_template) || $sheet->status !== 'open'
+                || ($teen && !self::sheet_allows_teen($sheet)) || ($size > 1 && !self::sheet_allows_group($sheet))) {
+                return false;
+            }
+            $slot = $wpdb->get_row($wpdb->prepare(
+                "SELECT * FROM {$activities} WHERE id = %d AND sheet_id = %d FOR UPDATE", $act->id, $sheet->id
+            ));
+            if (!$slot) {
+                return false;
+            }
+            $filled = self::count_signups((int) $slot->id);
+            $own = $existing ? self::party_size_of($existing) : 0;
+            if (!empty($wpdb->last_error) || $size > self::max_party_size($slot->spots_needed, $filled, $own)) {
+                return false;
+            }
+            if ($existing) {
+                $saved = $wpdb->update($signups, array('party_size' => $size), array('id' => (int) $existing->id, 'party_size' => $own));
+            } else {
+                $saved = $wpdb->insert($signups, array('activity_id' => (int) $slot->id, 'user_id' => $user_id, 'party_size' => $size));
+            }
+            $committed = $saved === 1 && $wpdb->query('COMMIT') !== false;
+            return $committed;
+        } finally {
+            if (!$committed) {
+                $wpdb->query('ROLLBACK');
+            }
+        }
+    }
+
     public function ajax_signup() {
         check_ajax_referer('azure_volunteer_front', 'nonce');
         $user_id = get_current_user_id();
@@ -3114,19 +3169,10 @@ class Azure_Volunteer_Signup {
                 }
                 continue;
             }
-            if ($existing) {
-                $resized = true;
-                $saved = $wpdb->update($signups_t, array('party_size' => $size), array('id' => (int) $existing->id));
-            } else {
-                $saved = $wpdb->insert($signups_t, array(
-                    'activity_id' => $aid,
-                    'user_id'     => $user_id,
-                    'party_size'  => $size,
-                ));
-            }
-            if ($saved === false) {
+            if (!self::save_signup($act, $user_id, $size, $existing)) {
                 continue;
             }
+            $resized = $resized || (bool) $existing;
             $act->party_size = $size;
             $added[] = self::signup_label($act->name, $size);
             $added_acts[] = $act;
@@ -3239,7 +3285,6 @@ class Azure_Volunteer_Signup {
 
         global $wpdb;
         $activities_t = Azure_Database::get_table_name('volunteer_activities');
-        $signups_t = Azure_Database::get_table_name('volunteer_signups');
         $act = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$activities_t} WHERE id = %d", absint($_POST['activity_id'] ?? 0)));
         $sheet = $act ? self::get_sheet((int) $act->sheet_id) : null;
         if (!$sheet || !self::sheet_allows_teen($sheet) || in_array((string) ($sheet->status ?? ''), array('closed', 'trashed'), true) || !empty($sheet->is_template)) {
@@ -3268,12 +3313,7 @@ class Azure_Volunteer_Signup {
         if (self::max_party_size((int) $act->spots_needed, self::count_signups((int) $act->id)) < 1) {
             wp_send_json_error(array('message' => __('Sorry, this activity just filled up.', 'azure-plugin')));
         }
-        $saved = $wpdb->insert($signups_t, array(
-            'activity_id' => (int) $act->id,
-            'user_id'     => $user_id,
-            'party_size'  => 1,
-        ));
-        if ($saved === false) {
+        if (!self::save_signup($act, $user_id, 1, null, true)) {
             wp_send_json_error(array('message' => __('Could not sign up — spots may already be full.', 'azure-plugin')));
         }
 

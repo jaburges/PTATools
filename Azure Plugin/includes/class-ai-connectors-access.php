@@ -39,7 +39,7 @@ class Azure_AI_Connectors_Access {
      * listed get nothing.
      */
     const DEFAULTS = array(
-        'azuread'      => array('content', 'content_create', 'media', 'reports', 'volunteer', 'volunteer_people', 'volunteer_edit'),
+        'azuread'      => array('content', 'content_create', 'media', 'reports', 'volunteer'),
         'shop_manager' => array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons'),
         'finance'      => array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'),
         'editor'       => array('content', 'content_create', 'content_trash', 'media', 'volunteer'),

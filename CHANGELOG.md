@@ -17,11 +17,12 @@ Release notes for PTA Tools, newest first. Earlier versions are on the [wiki cha
   | Group | Tools | Also needs | Default roles |
   |---|---|---|---|
   | Volunteer sign-ups: sheets, slots and fill counts | `vol_list_sheets`, `vol_get_sheet` (counts only) | `edit_posts` or `access_pta_tools` | Azure AD User, Editor |
-  | Volunteer sign-ups: names and emails, and exports | names and emails in `vol_get_sheet`, `vol_export_signups` | `access_pta_tools` | Azure AD User |
-  | Volunteer sign-ups: edit sheets and link them to events | `vol_update_sheet`, `vol_link_sheet` | `access_pta_tools` | Azure AD User |
+  | Volunteer sign-ups: names and emails, and exports | names and emails in `vol_get_sheet`, `vol_export_signups` | `access_pta_tools` | none |
+  | Volunteer sign-ups: edit sheets and link them to events | `vol_update_sheet`, `vol_link_sheet` | `access_pta_tools` | none |
   | Volunteer sign-ups: create sheets | `vol_create_sheet` | `access_pta_tools` | none |
 
-  `access_pta_tools` is the capability the Volunteer Sign up admin page needs, so a grid tick never shows volunteers' names or emails to anyone who couldn't see them in wp-admin. Sites that have already saved the grid need to tick the new rows for the roles that should have them.
+  Azure AD users and editors get only sheet information and counts by default. Administrators can opt roles into personal details and exports, edits, and creation separately. Each requires `access_pta_tools`, the Volunteer Sign up admin page capability. Previously saved grid rows are preserved.
+- Volunteer MCP writes require InnoDB and commit a whole tool call together. A failed slot insert, series copy or deletion rolls back the call and returns a tool error. Front-end signups recheck availability after concurrent edits.
 - The skill file has a Volunteer sign-ups section, and the server instructions tell assistants to keep volunteer names and emails to the user who asked.
 
 ### Changed

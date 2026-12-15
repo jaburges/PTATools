@@ -154,7 +154,8 @@ $vs = file_get_contents($root . 'includes/class-volunteer-signup.php');
 $t->check(strpos($vs, "add_action('wp_ajax_nopriv_azure_volunteer_teen_signup', array(\$this, 'ajax_teen_signup'))") !== false, 'signed-out visitors can reach the teen sign-up');
 preg_match('/public function ajax_teen_signup\(\).*?\n    }\n/s', $vs, $fn);
 $fn = $fn[0] ?? '';
-$t->check(strpos($fn, "'party_size'  => 1") !== false && strpos($fn, 'party_sizes') === false, 'teens always sign up one person, even on group sheets');
+$t->check(strpos($fn, 'self::save_signup($act, $user_id, 1, null, true)') !== false && strpos($fn, 'party_sizes') === false,
+    'teens use the locked signup path with one person, even on group sheets');
 $t->check(strpos($fn, 'sheet_allows_teen($sheet)') !== false, 'only on sheets that allow teens');
 $t->check(strpos($fn, "empty(\$_POST['attest_age']) || empty(\$_POST['attest_training'])") !== false, 'both attestations are required');
 $t->check(strpos($fn, 'TEEN_RATE_LIMIT') !== false && strpos($fn, 'check_signup') !== false, 'rate limited and spam checked');

@@ -96,11 +96,13 @@ final class Azure_AI_Connectors_Volunteer_Tools {
                 'permission' => $caps,
                 'available' => array('Azure_AI_Connectors_Access', 'volunteer_enabled'),
                 'input_schema' => array('type' => 'object', 'properties' => $props, 'required' => $required, 'additionalProperties' => false),
-                'callback' => static function (array $args) use ($name) {
+                'callback' => static function (array $args) use ($name, $kind) {
                     try {
-                        return self::run($name, $args);
+                        return self::run($name, $args, $kind !== Azure_AI_Connectors_Policy::KIND_READ);
                     } catch (InvalidArgumentException $e) {
                         return new WP_Error('volunteer_invalid', $e->getMessage(), array('status' => 400));
+                    } catch (RuntimeException $e) {
+                        return new WP_Error('volunteer_database', 'The volunteer request could not be completed.', array('status' => 500));
                     }
                 },
             );
@@ -114,17 +116,60 @@ final class Azure_AI_Connectors_Volunteer_Tools {
             && Azure_AI_Connectors_Access::allows(null, array('access' => 'volunteer_people'));
     }
 
-    private static function run($name, array $args) {
+    private static function run($name, array $args, $write) {
+        global $wpdb;
         if (!Azure_AI_Connectors_Access::volunteer_enabled()) {
             return new WP_Error('pta_ai_unavailable', 'The Volunteer Sign up module is off.', array('status' => 403));
         }
+        if (!$write) {
+            return self::dispatch($name, $args, false);
+        }
+
+        // As for newsletter drafts, fail closed if rollback or range locks aren't available.
+        $engines = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s, %s) AND ENGINE = 'InnoDB'",
+            Azure_Database::get_table_name('volunteer_sheets'),
+            Azure_Database::get_table_name('volunteer_activities'),
+            Azure_Database::get_table_name('volunteer_signups')
+        ));
+        self::checked((string) $engines === '3');
+        self::checked($wpdb->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'));
+        self::checked($wpdb->query('START TRANSACTION'));
+        $committed = false;
+        try {
+            $result = self::dispatch($name, $args, true);
+            if (is_wp_error($result)) {
+                return $result;
+            }
+            self::checked($wpdb->query('COMMIT'));
+            $committed = true;
+        } finally {
+            if (!$committed) {
+                self::checked($wpdb->query('ROLLBACK'));
+            }
+        }
+        self::touch();
+        return $result;
+    }
+
+    /** Zero changed rows is valid for an idempotent update. Reads can return [] on SQL errors. */
+    private static function checked($result) {
+        global $wpdb;
+        if ($result === false || !empty($wpdb->last_error)) {
+            throw new RuntimeException('Volunteer database operation failed.');
+        }
+        return $result;
+    }
+
+    private static function dispatch($name, array $args, $write) {
         if ($name === 'vol_list_sheets') {
             return self::list_sheets($args);
         }
         if ($name === 'vol_create_sheet') {
             return self::create_sheet($args);
         }
-        $sheet = Azure_Volunteer_Signup::get_sheet((int) $args['id']);
+        $sheet = self::checked(Azure_Volunteer_Signup::get_sheet((int) $args['id'], $write));
         if (!$sheet || (string) ($sheet->status ?? '') === 'trashed') {
             return new WP_Error('volunteer_not_found', 'No volunteer sheet with that id.', array('status' => 404));
         }
@@ -216,7 +261,8 @@ final class Azure_AI_Connectors_Volunteer_Tools {
     }
 
     private static function sheet_detail($sheet) {
-        $acts = Azure_Volunteer_Signup::get_activities((int) $sheet->id);
+        self::checked((bool) $sheet);
+        $acts = self::checked(Azure_Volunteer_Signup::get_activities((int) $sheet->id));
         $signups = self::signups_by_activity($acts);
         $people = self::can_see_people();
         $slots = array();
@@ -251,7 +297,7 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         }
         if (!empty($sheet->is_template)) {
             $out['series']['dates'] = array();
-            foreach (Azure_Volunteer_Signup::instances_for_template((int) $sheet->id) as $instance) {
+            foreach (self::checked(Azure_Volunteer_Signup::instances_for_template((int) $sheet->id)) as $instance) {
                 if ((string) ($instance->status ?? '') === 'trashed') {
                     continue;
                 }
@@ -304,14 +350,11 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         if (!array_key_exists('event_date', $data) || $data['event_date'] === null) {
             unset($data['event_date']);
         }
-        if ($wpdb->insert(Azure_Database::get_table_name('volunteer_sheets'), $data) === false || !$wpdb->insert_id) {
-            return new WP_Error('volunteer_save_failed', 'The sheet could not be saved.', array('status' => 500));
-        }
+        self::checked($wpdb->insert(Azure_Database::get_table_name('volunteer_sheets'), $data) === 1 && $wpdb->insert_id);
         $sheet_id = (int) $wpdb->insert_id;
         foreach ($slots as $i => $slot) {
             self::insert_slot($sheet_id, $slot, $i);
         }
-        self::touch();
         return self::sheet_detail(Azure_Volunteer_Signup::get_sheet($sheet_id));
     }
 
@@ -331,7 +374,7 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         }
         $date = array_key_exists('event_date', $data) ? (string) $data['event_date'] : (string) ($sheet->event_date ?? '');
         $existing = array();
-        foreach (Azure_Volunteer_Signup::get_activities((int) $sheet->id) as $act) {
+        foreach (self::checked(Azure_Volunteer_Signup::get_activities((int) $sheet->id, true)) as $act) {
             $existing[(int) $act->id] = $act;
         }
         $patches = self::slots_input($slots, $date, true);
@@ -349,8 +392,8 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         }
 
         $sheets_t = Azure_Database::get_table_name('volunteer_sheets');
-        if ($data && $wpdb->update($sheets_t, $data, array('id' => (int) $sheet->id)) === false) {
-            return new WP_Error('volunteer_save_failed', 'The sheet could not be saved.', array('status' => 500));
+        if ($data) {
+            self::checked($wpdb->update($sheets_t, $data, array('id' => (int) $sheet->id)));
         }
         $next = count($existing);
         foreach ($patches as $patch) {
@@ -358,7 +401,7 @@ final class Azure_AI_Connectors_Volunteer_Tools {
                 $id = $patch['id'];
                 unset($patch['id']);
                 if ($patch) {
-                    $wpdb->update(Azure_Database::get_table_name('volunteer_activities'), $patch, array('id' => $id));
+                    self::checked($wpdb->update(Azure_Database::get_table_name('volunteer_activities'), $patch, array('id' => $id)));
                 }
             } else {
                 self::insert_slot((int) $sheet->id, $patch, $next++);
@@ -368,15 +411,14 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         if ($kind === 'series_template') {
             $shared = array_intersect_key($data, array_flip(self::SERIES_COLUMNS));
             $count = 0;
-            foreach (Azure_Volunteer_Signup::instances_for_template((int) $sheet->id) as $instance) {
+            foreach (self::checked(Azure_Volunteer_Signup::instances_for_template((int) $sheet->id, true)) as $instance) {
                 if ($shared && (string) ($instance->status ?? '') !== 'trashed') {
-                    $wpdb->update($sheets_t, $shared, array('id' => (int) $instance->id));
+                    self::checked($wpdb->update($sheets_t, $shared, array('id' => (int) $instance->id)));
                     $count++;
                 }
             }
             $result['series_dates_updated'] = $count;
         }
-        self::touch();
         return self::sheet_detail(Azure_Volunteer_Signup::get_sheet((int) $sheet->id)) + $result;
     }
 
@@ -396,13 +438,12 @@ final class Azure_AI_Connectors_Volunteer_Tools {
                 return self::sheet_detail($sheet) + array('note' => 'Already linked to that event.');
             }
             $data = self::adopt_event(array('pta_event_id' => $event_id), $event_id, (string) ($sheet->event_location ?? ''));
-            $wpdb->update($sheets_t, $data, array('id' => (int) $sheet->id));
-            self::touch();
+            self::checked($wpdb->update($sheets_t, $data, array('id' => (int) $sheet->id)) === 1);
             return self::sheet_detail(Azure_Volunteer_Signup::get_sheet((int) $sheet->id));
         }
 
-        $acts = Azure_Volunteer_Signup::get_activities((int) $sheet->id);
-        $signups = count(Azure_Volunteer_Signup::signups_for_activities($acts));
+        $acts = self::checked(Azure_Volunteer_Signup::get_activities((int) $sheet->id, true));
+        $signups = count(self::checked(Azure_Volunteer_Signup::signups_for_activities($acts, true)));
         if ($signups > 0) {
             throw new InvalidArgumentException('This sheet has ' . $signups . ' signups. Series templates do not take signups, so create a new sheet for the series.');
         }
@@ -410,21 +451,22 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         if ($key === '') {
             throw new InvalidArgumentException('That event is not part of a synced Outlook series.');
         }
-        $taken = Azure_Volunteer_Signup::get_templates_for_series_keys(array($key));
+        $taken = self::checked(Azure_Volunteer_Signup::get_templates_for_series_keys(array($key), true));
         if ($taken) {
             throw new InvalidArgumentException('Sheet ' . (int) $taken[0]->id . ' is already the template for that series.');
         }
-        $wpdb->update($sheets_t, array(
+        self::checked($wpdb->update($sheets_t, array(
             'is_template' => 1, 'template_id' => 0, 'series_key' => $key, 'pta_event_id' => 0, 'event_date' => null,
             'outlook_calendar_id' => (string) get_post_meta($event_id, '_outlook_calendar_id', true),
-        ), array('id' => (int) $sheet->id));
+        ), array('id' => (int) $sheet->id)) === 1);
         $template = Azure_Volunteer_Signup::get_sheet((int) $sheet->id);
-        $created = (int) Azure_Volunteer_Signup::apply_template_to_matching_events($template);
-        if (!$created) {
-            $created = Azure_Volunteer_Signup::ensure_instance_for_event($template, $event_id) ? 1 : 0;
+        self::checked(!empty($template->is_template));
+        // A best-effort count would hide a failed date or copied slot.
+        $events = self::checked(Azure_Volunteer_Signup::find_event_ids_for_series_key($key)) ?: array($event_id);
+        foreach ($events as $date_id) {
+            self::checked(Azure_Volunteer_Signup::ensure_instance_for_event($template, $date_id) > 0);
         }
-        self::touch();
-        return self::sheet_detail($template) + array('series_dates_created' => $created);
+        return self::sheet_detail($template) + array('series_dates_created' => count($events));
     }
 
     private static function unlink_sheet($sheet) {
@@ -436,8 +478,7 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         if ($event_id <= 0) {
             throw new InvalidArgumentException('This sheet is not linked to an event.');
         }
-        $wpdb->update(Azure_Database::get_table_name('volunteer_sheets'), array('pta_event_id' => 0), array('id' => (int) $sheet->id));
-        self::touch();
+        self::checked($wpdb->update(Azure_Database::get_table_name('volunteer_sheets'), array('pta_event_id' => 0), array('id' => (int) $sheet->id)) === 1);
         return self::sheet_detail(Azure_Volunteer_Signup::get_sheet((int) $sheet->id)) + array('unlinked_event_id' => $event_id);
     }
 
@@ -447,7 +488,7 @@ final class Azure_AI_Connectors_Volunteer_Tools {
             throw new InvalidArgumentException('Slots on a series template are copied onto every date. Remove them in wp-admin, or from one date\'s sheet.');
         }
         $slot = null;
-        foreach (Azure_Volunteer_Signup::get_activities((int) $sheet->id) as $act) {
+        foreach (self::checked(Azure_Volunteer_Signup::get_activities((int) $sheet->id, true)) as $act) {
             if ((int) $act->id === $slot_id) {
                 $slot = $act;
             }
@@ -455,10 +496,11 @@ final class Azure_AI_Connectors_Volunteer_Tools {
         if (!$slot) {
             return new WP_Error('volunteer_not_found', 'That slot is not on this sheet.', array('status' => 404));
         }
-        $removed = count(Azure_Volunteer_Signup::signups_for_activities(array($slot)));
-        $wpdb->delete(Azure_Database::get_table_name('volunteer_signups'), array('activity_id' => $slot_id));
-        $wpdb->delete(Azure_Database::get_table_name('volunteer_activities'), array('id' => $slot_id));
-        self::touch();
+        $expected = count(self::checked(Azure_Volunteer_Signup::signups_for_activities(array($slot), true)));
+        $removed = $wpdb->delete(Azure_Database::get_table_name('volunteer_signups'), array('activity_id' => $slot_id));
+        self::checked($removed === $expected);
+        self::checked($wpdb->delete(Azure_Database::get_table_name('volunteer_activities'),
+            array('id' => $slot_id, 'sheet_id' => (int) $sheet->id)) === 1);
         return self::sheet_detail($sheet) + array('removed_slot_id' => $slot_id, 'removed_signups' => $removed);
     }
 
@@ -551,9 +593,9 @@ final class Azure_AI_Connectors_Volunteer_Tools {
     }
 
     /** @return array<int,object[]> activity id => signups */
-    private static function signups_by_activity(array $activities) {
+    private static function signups_by_activity(array $activities, $lock = false) {
         $out = array();
-        foreach (Azure_Volunteer_Signup::signups_for_activities($activities) as $row) {
+        foreach (self::checked(Azure_Volunteer_Signup::signups_for_activities($activities, $lock)) as $row) {
             $out[(int) $row->activity_id][] = $row;
         }
         return $out;
@@ -561,7 +603,7 @@ final class Azure_AI_Connectors_Volunteer_Tools {
 
     private static function taken_by_activity(array $activities) {
         $taken = array();
-        foreach (self::signups_by_activity($activities) as $activity_id => $rows) {
+        foreach (self::signups_by_activity($activities, true) as $activity_id => $rows) {
             foreach ($rows as $row) {
                 $taken[$activity_id] = ($taken[$activity_id] ?? 0) + Azure_Volunteer_Signup::party_size_of($row);
             }
@@ -663,9 +705,9 @@ final class Azure_AI_Connectors_Volunteer_Tools {
     private static function insert_slot($sheet_id, array $slot, $order) {
         global $wpdb;
         unset($slot['id']);
-        $wpdb->insert(Azure_Database::get_table_name('volunteer_activities'), $slot + array(
+        self::checked($wpdb->insert(Azure_Database::get_table_name('volunteer_activities'), $slot + array(
             'sheet_id' => (int) $sheet_id, 'description' => '', 'sort_order' => (int) $order,
-        ));
+        )) === 1);
     }
 
     /** Linked sheets take the event's date, and its venue when they have none. */

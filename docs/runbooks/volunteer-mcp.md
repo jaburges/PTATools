@@ -44,16 +44,18 @@ them.
 
 Defaults until an administrator saves the grid:
 
-- **Azure AD User**: sheet info, names and emails, edit and link. No create,
-  nothing destructive.
-- **Editor**: sheet info and counts only.
+- **Azure AD User** and **Editor**: sheet info and counts only. No personal
+  details, exports or writes.
 - **Administrator**: everything.
 - Custom roles: nothing until ticked, and then only what their capabilities
   allow. A role without `access_pta_tools` never sees names or emails, even
   with the box ticked.
 
-A grid saved before this release keeps its saved rows, so tick the new
-Volunteer rows for the roles that should have them.
+A saved grid keeps its saved rows. To grant more access, an administrator
+must tick the relevant Volunteer rows for each role: names and exports,
+edit and link, and create are separate choices. An edit grant alone does
+not reveal personal details in the write response. All three choices also
+require `access_pta_tools`.
 
 ## Calls
 
@@ -105,7 +107,14 @@ Volunteer rows for the roles that should have them.
 
 Errors come back as tool errors with a status: 400 for bad input, 404 for an
 unknown sheet or slot, 429 when the per-user write limit is reached (it also
-applies inside batches).
+applies inside batches), and 500 for a database failure.
+
+Each write is one transaction, including all slots, series dates and signup
+deletions. Writes require InnoDB for the volunteer sheets, activities and
+signups tables. A failed step rolls back the whole tool call; separate calls
+in a batch are independent. Front-end signups recheck the sheet, slot and
+capacity after waiting for an edit. If a connection drops during commit,
+read the sheet again before retrying.
 
 ## Privacy
 
@@ -125,6 +134,8 @@ Offline, from the repository root:
 ```bash
 php tests/test-ai-connectors-volunteer.php
 php tests/test-ai-connectors-volunteer-access.php
+php tests/test-ai-connectors-volunteer-transactions.php
+php tests/test-volunteer-signup-confirmation.php
 bash tests/run-all.sh
 ```
 
@@ -135,9 +146,10 @@ On a staging site with the Volunteer module on:
 2. `vol_list_sheets` matches the Volunteer Sign up list; `vol_get_sheet` on a
    sheet with signups shows the same names as the admin page, and
    `vol_export_signups` with `format: "csv"` matches the CSV download.
-3. Repeat with an Azure AD user: no create, unlink or remove tools; names and
-   emails visible. Repeat with an editor: list and get only, with
-   `personal_details: "hidden"`.
+3. With default grants, repeat with an Azure AD user and an editor: list and
+   get only, with `personal_details: "hidden"`. Grant only edit and link to
+   the Azure AD user and check that names and exports remain hidden. Grant
+   names and exports separately, verify the export, then restore the grid.
 4. Create a test sheet, add and patch slots, link it to an event and check the
    event page, unlink it (confirm), remove a slot (confirm), and check the
    audit log shows ids and field names only.
