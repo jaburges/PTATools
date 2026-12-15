@@ -70,16 +70,19 @@ $t->check(in_array(2, $signup_ids, true), 'signups on other dates stay');
 
 $wpdb->tables[$sheets][] = array('id' => 7, 'title' => 'Art Oct 1 again', 'is_template' => 0, 'template_id' => 1, 'pta_event_id' => 500, 'status' => 'open', 'description' => '', 'event_location' => '', 'grade' => '', 'teacher' => '');
 $purged = Azure_Volunteer_Signup::purge_orphan_sheets();
-$t->equals(2, $purged, 'cleanup removes sheets for a trashed event and a deleted event');
-$t->equals(null, Azure_Volunteer_Signup::get_sheet(7), 'sheet on a trashed event is removed');
+$t->equals(2, $purged, 'cleanup handles sheets for a trashed event and a deleted event');
+$t->equals('trashed', Azure_Volunteer_Signup::get_sheet(7)->status, 'sheet on a trashed event is moved to the trash, not deleted');
 $t->equals(null, Azure_Volunteer_Signup::get_sheet(4), 'sheet on a permanently deleted event is removed');
+$t->equals(0, Azure_Volunteer_Signup::purge_orphan_sheets(), 'a second cleanup has nothing left to do');
 $t->check(Azure_Volunteer_Signup::get_sheet(3) !== null, 'sheet on a published event stays');
 $t->check(Azure_Volunteer_Signup::get_sheet(5) !== null, 'a one-off sheet on a published event stays');
 $t->check(Azure_Volunteer_Signup::get_sheet(6) !== null, 'a sheet with no event is left alone');
 $t->check(Azure_Volunteer_Signup::get_sheet(1) !== null, 'the template is never purged');
 
 $src = file_get_contents(dirname(__DIR__) . '/Azure Plugin/includes/class-volunteer-signup.php');
-$t->check(strpos($src, "add_action('before_delete_post', array(\$this, 'on_event_trashed'))") !== false, 'permanent deletes are handled too');
+$t->check(strpos($src, "add_action('wp_trash_post', array(\$this, 'on_event_trashed'))") !== false, 'trashing an event moves its sheets to the trash');
+$t->check(strpos($src, "add_action('before_delete_post', array(\$this, 'on_event_deleted'))") !== false, 'permanent deletes are handled too');
+$t->check(strpos($src, "add_action('untrashed_post', array(\$this, 'on_event_untrashed'))") !== false, 'restoring an event restores its sheets');
 $sync = file_get_contents(dirname(__DIR__) . '/Azure Plugin/includes/class-calendar-sync-engine.php');
 $t->check(strpos($sync, 'Azure_Volunteer_Signup::purge_orphan_sheets()') !== false, 'each calendar sync cleans up orphaned sheets');
 

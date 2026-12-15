@@ -355,6 +355,11 @@ class Azure_Settings {
             'calendar_sync_default_frequency' => 'hourly',
             'calendar_sync_lookback_days'     => 30,
             'calendar_sync_lookahead_days'    => 365,
+            // Safety cap on how many synced events one sync run may trash
+            // per calendar (count, and % of that calendar's synced events).
+            // 0 turns a limit off. See Azure_Calendar_Sync_Engine::prune_limits().
+            'calendar_sync_prune_max_count'   => 25,
+            'calendar_sync_prune_max_percent' => 50,
             
             // Email specific settings
             'email_client_id' => '',

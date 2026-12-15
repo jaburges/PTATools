@@ -152,7 +152,8 @@ $t->check(
     'the Graph client reports why a fetch came back empty'
 );
 $t->check(
-    preg_match('/last_fetch_error = .*Graph returned HTTP/', $graph) === 1,
+    strpos($graph, "\$error = 'Graph returned HTTP '") !== false
+        && strpos($graph, '$this->last_fetch_error = $error;') !== false,
     'a non-200 response is recorded as an error, not an empty calendar'
 );
 $t->check(
