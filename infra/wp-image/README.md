@@ -8,9 +8,17 @@ the stock WordPress one. Theme, plugins and mu-plugins are baked in; only
 file share no longer affects the running site at all — see
 [Why file-copy deploys are a no-op](#why-file-copy-deploys-are-a-no-op).
 
-Required store plugins (WooCommerce Stripe, Redis Cache, Multiple Roles) are
-listed in `required-plugins.conf` and staged by `ensure-required-plugins.sh`
-**before** `docker build`. Do not install them with `Dockerfile RUN` into
+`ensure-required-plugins.sh` replaces the export's WooCommerce, WooPayments,
+Stripe, Redis Cache, TemplateSpare and Multiple Roles directories with fresh
+WordPress.org downloads **before** `docker build`. `required-plugins.conf` pins
+each ZIP's SHA-256 and main PHP file's `Version:`. Update both pins together.
+TemplateSpare 4.5.0 has no versioned ZIP: if `templatespare.zip` changes, staging
+will stop until the release is reviewed and repinned.
+
+Test the real downloads against a simulated stale export without Azure or Docker:
+`bash infra/wp-image/test-plugin-staging.sh`.
+
+Do not install plugins with `Dockerfile RUN` into
 `/var/www/html`: the WordPress base image declares `VOLUME /var/www/html`, so
 those files are discarded. The 3.147.81 image lost Stripe that way when the
 migration export no longer contained `woocommerce-gateway-stripe`. `build.sh`
@@ -27,13 +35,15 @@ az containerapp update -g PTSAWebsite -n wilderptsa-wp \
   --image wilderptsaacr.azurecr.io/wilderptsa-wp:<tag>
 ```
 
-`build.sh --local` builds without pushing, which is the quickest way to inspect
-what would ship:
+`build.sh --local` builds and verifies without pushing (it still downloads the
+export). Both local and published builds check the final image's manifest,
+all six versions, PTA Tools from the checkout (independent of `--tag`), and
+the byte-for-byte Redis drop-in in both `/var/www/html` and `/usr/src/wordpress`.
+To repeat the check from the matching checkout:
 
 ```bash
-docker run --rm --platform linux/amd64 --entrypoint bash \
-  wilderptsaacr.azurecr.io/wilderptsa-wp:latest -c \
-  'grep -m1 Version: "/var/www/html/wp-content/plugins/Azure Plugin/azure-plugin.php"'
+./infra/wp-image/verify-image-plugins.sh --local wilderptsaacr.azurecr.io/wilderptsa-wp:latest
+# Omit --local for a published tag (runs in ACR).
 ```
 
 Always verify the revision reached `Healthy` before considering a deploy done:
@@ -156,20 +166,16 @@ theme changes go through `build.sh`.
 
 ## What is in the image
 
-- `wordpress:6.9.4-php8.3-apache` as the base.
-- The theme and plugins from the migration export, with the `Azure Plugin`
-  overlaid from this repository so the released version wins.
+- WordPress core and PHP runtime from the two Dockerfile stages described above.
+- The theme and unpinned plugins from the migration export, the six pinned
+  WordPress.org plugins, and `Azure Plugin` (PTA Tools) from this repository.
 - mu-plugins from `mu-plugins/` in this directory only. The export's
   mu-plugins are discarded, and `check-no-ops-scripts.sh` fails the build if a
   retired one-off ops script turns up anywhere in the build context. An
   mu-plugin the site needs has to be committed here.
-- WooCommerce Stripe, Redis Cache, and Multiple Roles from
-  `required-plugins.conf` (fetched at assemble time if the export omitted
-  them). `build.sh` prints the plugin **names** and refuses to ship if any
-  required directory is missing from the published image.
 - `twentytwentyfive`, kept purely as a fallback so a fatal error in the active
   theme still leaves a route into wp-admin.
-- `phpredis` plus the Redis Object Cache drop-in at
+- `phpredis` plus `redis-cache/includes/object-cache.php` copied to
   `wp-content/object-cache.php`. The drop-in has to be baked in: anything the
   plugin writes at runtime would not survive a restart.
 - `multiple-roles` (WordPress.org) so the user-edit screen can assign more
