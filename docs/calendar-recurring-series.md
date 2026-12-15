@@ -4,7 +4,7 @@ Added in 3.147.218. Admins create weekly or monthly series under **PTA Tools →
 
 ## Why
 
-Recurring series such as WatchDOGS used to be Outlook invites sent to a shared mailbox (for example `watchdogscalendar@wilderptsa.net`). Every edit made them lose acceptance, and Exchange won't AutoAccept on a shared mailbox. A series written by the app directly into the mailbox is an event that mailbox organizes, not an invitation, so there is nothing to accept.
+Recurring series such as WatchDOGS used to be Outlook invites sent to a shared mailbox (for example `watchdogscalendar@wilderptsa.net`). Every edit made them lose acceptance, and Exchange won't AutoAccept on a shared mailbox. A series written directly into the mailbox calendar (by Jamie's connected account, or optionally by the app) is an event in that mailbox, not an invitation, so there is nothing to accept.
 
 ## How it works
 
@@ -58,84 +58,95 @@ Why this split: series-level details are what the plugin form edits, so letting 
 
 The pull sync only reads. It never writes to Outlook or to the plugin's series fields. A pull fetch that hits the 500-event `calendarView` cap is not used for conflict detection, because it may be truncated.
 
-## Microsoft Graph permissions
+## Microsoft Graph sign-in and permissions
 
-**What the code uses today:**
+Series writes support two sign-in modes, chosen under **Calendar → Series → Sign-in mode**. The default is **delegated**.
 
-- Calendar Embed and pull Sync use a **delegated** token for the signed-in account (`calendar_embed_user_email`), with `Calendars.Read`, `Calendars.ReadWrite`, `Calendars.Read.Shared`, `Calendars.ReadWrite.Shared` and `offline_access`. That doesn't change.
-- Series writes use a new **app-only** token: the client credentials grant with scope `https://graph.microsoft.com/.default` for the calendar app registration (or the common credentials). The app needs **`Calendars.ReadWrite` as an application permission** for the target mailboxes, and nothing else. Before this release the plugin used no calendar application permission.
+| | Delegated (default) | App-only (optional) |
+|---|---|---|
+| Who Graph sees | The Microsoft account an admin connects on the Series tab (the mailbox owner or a delegate) | The app registration itself |
+| Graph permissions | Delegated `Calendars.ReadWrite` and `Calendars.ReadWrite.Shared`, plus `offline_access`, `openid` and `profile` | Application `Calendars.ReadWrite` |
+| Mailbox access comes from | That account's Exchange rights on the mailbox calendar (Editor/delegate, or Full Access) | Exchange RBAC for Applications or an application access policy |
+| Admin consent | Not needed, unless your tenant blocks user consent | Needed (or an Exchange RBAC role) |
 
-If it's missing, the save fails cleanly and no series record or posts are left behind. Graph's 401/403 becomes an admin message that names the mailbox, the permission and the Exchange role. A token failure shows Entra's reason (for example `AADSTS7000215`). **Calendar → Series → Check access** is a read-only test that also lists the roles in the app's token.
+Calendar Embed and pull Sync are not affected. They keep using their existing delegated sign-in (`calendar_embed_user_email`) with `Calendars.Read`, `Calendars.ReadWrite`, `Calendars.Read.Shared` and `Calendars.ReadWrite.Shared`.
 
-### Checklist for Jamie
+### Delegated mode: how it works
 
-**1. Prerequisites (WordPress)**
+- **Connect** (admins only: `manage_options` plus a nonce) runs the OAuth 2.0 authorization code flow with **PKCE (S256)** against the tenant from PTA Tools → System → Config. It uses `organizations` when the tenant is unset or `common`, and the confidential client secret is also sent when redeeming the code.
+- The `state` is random, single-use, valid for 10 minutes, and bound to the WordPress admin who started it. The callback `admin-post.php?action=azure_calendar_series_oauth` also requires `manage_options`. A sign-in that didn't grant `Calendars.ReadWrite.Shared` is refused, and nothing is stored.
+- The refresh token and access token are stored **encrypted** (libsodium secretbox, or AES-256-GCM as a fallback) in a non-autoloaded option. They are never logged, and the admin screens only ever see the account, the granted scopes and the status.
+  - The key comes from `PTA_TOOLS_TOKEN_KEY` (a `wp-config.php` constant or an environment variable), or else a random key kept in its own option.
+  - `wp_salt()` isn't used, because `wp-config.php` is regenerated on every container revision of wilderptsa.net.
+  - The option fallback survives deploys but sits in the same database as the tokens, so set `PTA_TOOLS_TOKEN_KEY` for real separation. Changing the key later just means reconnecting.
+- Access tokens refresh automatically shortly before they expire, and rotated refresh tokens are saved.
+- If Microsoft rejects the refresh for good (`invalid_grant`, `interaction_required`, `consent_required`, `invalid_client`, `unauthorized_client`, for example after a password reset, revoked consent or 90 days without use), the tokens are deleted. The connection is then flagged, and every PTA Tools admin screen shows **"Microsoft sign-in needs reconnecting"** with a **Reconnect** button. Saving a series says the same. Network errors and other temporary failures don't drop the connection.
+- **Disconnect** deletes the stored tokens. To also remove the grant on the Microsoft side, remove the app under My Apps (user) or Enterprise applications → Permissions (admin).
+- **Check access** reads the target calendar's `canEdit` flag, which Exchange computes for the signed-in account, and checks the granted scopes. It never writes anything.
 
-- [ ] PTA Tools → System → Config has the app's **tenant ID** (a GUID or `wilderptsa.net`, not `common`), client ID and a current client secret. App-only tokens can't use `common`.
+Errors are written for an admin to act on. A 403 names the account and the mailbox, and says to grant Editor/delegate rights in Exchange. A 401 or a revoked sign-in says Reconnect. A blocked consent says an administrator may need to approve the app.
 
-**2. Grant the permission, scoped to the calendar mailboxes. Use option A (recommended) or option B, not both.**
+### Checklist for Jamie (delegated, default)
 
-**Option A: Exchange Online RBAC for Applications.** This scopes Calendars only and doesn't touch the app's other permissions. No Entra admin consent is needed for this role.
+**1. Entra: app registration** (the existing PTA Tools app registration, or a new one)
 
-- [ ] Entra admin center → **Enterprise applications** → the PTA Tools app. Note the **Application ID** and the enterprise application's **Object ID**. That is the service principal's ID, not the app registration's Object ID.
-- [ ] Entra → **App registrations** → PTA Tools → **API permissions**: make sure Microsoft Graph **Application** `Calendars.ReadWrite`, `Calendars.Read` and `Calendars.ReadBasic` are **not** granted. Entra grants are tenant-wide and add to RBAC, so they would defeat the scoping. No plugin feature uses them: embed and pull sync are delegated. Leave the **Delegated** calendar permissions alone.
-- [ ] As an Exchange admin, in PowerShell:
+- [ ] **Authentication → Web platform → Redirect URIs**: add `https://wilderptsa.net/wp-admin/admin-post.php?action=azure_calendar_series_oauth`. The exact value is shown on the Series tab; add the lwptsa.net one too if needed. Leave the existing redirect URIs alone.
+- [ ] **API permissions → Add a permission → Microsoft Graph → Delegated permissions**: `Calendars.ReadWrite` and `Calendars.ReadWrite.Shared`. `offline_access`, `openid` and `profile` are standard OpenID permissions; add them if they aren't listed.
+- [ ] **Admin consent is not required** for these delegated permissions: Jamie consents for himself on first Connect. Only if the tenant's user-consent setting blocks it (Enterprise applications → Consent and permissions → User consent settings) does a Global Administrator, Cloud Application Administrator or Application Administrator need to click **Grant admin consent** for these delegated permissions. That still only lets the app act as whoever signs in, within that person's own mailbox rights.
+- [ ] **Certificates & secrets**: make sure the client secret in PTA Tools → System → Config is current. The tenant ID should be set; `common` falls back to `organizations`.
+- [ ] No **application** `Calendars.*` permission is needed for delegated mode. If one was added for the earlier app-only design, remove it.
+
+**2. Exchange: give Jamie edit rights on the target mailbox calendar.** He may already have them. Check access will tell you.
+
+- [ ] Least privilege (recommended): Editor on the calendar folder:
 
 ```powershell
-Install-Module ExchangeOnlineManagement -Scope CurrentUser   # once
-Connect-ExchangeOnline -UserPrincipalName <your-admin>@wilderptsa.net
+Connect-ExchangeOnline -UserPrincipalName <admin>@wilderptsa.net
+Get-MailboxFolderPermission -Identity 'watchdogscalendar@wilderptsa.net:\Calendar'
+Add-MailboxFolderPermission -Identity 'watchdogscalendar@wilderptsa.net:\Calendar' -User jamie@wilderptsa.net -AccessRights Editor
+# If Jamie already has an entry, change it instead:
+# Set-MailboxFolderPermission -Identity 'watchdogscalendar@wilderptsa.net:\Calendar' -User jamie@wilderptsa.net -AccessRights Editor
+```
 
-$appId = '<Application (client) ID>'
-$spObjectId = '<Enterprise application Object ID>'
+- For a secondary calendar in that mailbox, use its folder path, for example `'watchdogscalendar@wilderptsa.net:\Calendar\Volunteers'`.
+- Alternatively, Full Access to the whole mailbox: `Add-MailboxPermission -Identity watchdogscalendar@wilderptsa.net -User jamie@wilderptsa.net -AccessRights FullAccess -InheritanceType All -AutoMapping $false`.
+- Or in Outlook, from the shared mailbox's calendar: **Sharing and permissions** → add Jamie → **Can edit** (or **Delegate**).
 
-New-ServicePrincipal -AppId $appId -ObjectId $spObjectId -DisplayName 'PTA Tools (WordPress)'
+**3. WordPress**
 
-# Tag every mailbox the plugin may write series to (check the attribute is unused first:
-# Get-Mailbox -ResultSize Unlimited | Where-Object CustomAttribute10 | ft Name,CustomAttribute10)
+- [ ] Optional but recommended: set `PTA_TOOLS_TOKEN_KEY` (a long random string) as a Container App secret mapped to an environment variable, or in `wp-config.php` on lwptsa.net, **before** connecting.
+- [ ] PTA Tools → Calendar → **Series** → **Connect Microsoft account** → sign in as Jamie → accept the consent prompt.
+- [ ] **Check access** for each mapped calendar you'll use. Expect "can read and edit … Nothing was written."
+- [ ] Create a two-date test series on a test calendar, confirm it shows up in that mailbox's calendar with no invitation, edit it, then delete it.
+
+### Alternate: app-only mode
+
+Choose **App-only** under Sign-in mode only if you'd rather not depend on a person's sign-in. The app then needs `Calendars.ReadWrite` as an **application** permission, ideally scoped to the calendar mailboxes:
+
+- **Exchange RBAC for Applications.** No Entra application grant at all:
+
+```powershell
+New-ServicePrincipal -AppId <appId> -ObjectId <enterprise-app-object-id> -DisplayName 'PTA Tools (WordPress)'
 Set-Mailbox watchdogscalendar@wilderptsa.net -CustomAttribute10 'PTATools-Calendar'
-
 New-ManagementScope -Name 'PTA Tools calendar mailboxes' -RecipientRestrictionFilter "CustomAttribute10 -eq 'PTATools-Calendar'"
-New-ManagementRoleAssignment -App $appId -Role 'Application Calendars.ReadWrite' -CustomResourceScope 'PTA Tools calendar mailboxes'
-
-# Expect InScope = True for the calendar mailbox and False for anyone else
-Test-ServicePrincipalAuthorization -Identity $appId -Resource watchdogscalendar@wilderptsa.net
-Test-ServicePrincipalAuthorization -Identity $appId -Resource <some-other-user>@wilderptsa.net
+New-ManagementRoleAssignment -App <appId> -Role 'Application Calendars.ReadWrite' -CustomResourceScope 'PTA Tools calendar mailboxes'
+Test-ServicePrincipalAuthorization -Identity <appId> -Resource watchdogscalendar@wilderptsa.net
 ```
 
-- [ ] To add another mailbox later, run `Set-Mailbox <mailbox> -CustomAttribute10 'PTATools-Calendar'`. Changes can take 30 minutes to 2 hours to apply.
+- **Or:** add the Entra application permission `Calendars.ReadWrite` with admin consent, plus `New-ApplicationAccessPolicy … -AccessRight RestrictAccess`. Note that such a policy restricts all of the app's Exchange application permissions, including `Mail.Send`.
 
-**Option B: Entra application permission + application access policy.** This is the older method, which Microsoft is replacing with option A.
-
-- [ ] Entra → App registrations → PTA Tools → **API permissions** → Add a permission → Microsoft Graph → **Application permissions** → `Calendars.ReadWrite` → Add.
-- [ ] Click **Grant admin consent for Wilder PTSA**. This needs a Global Administrator or Privileged Role Administrator.
-- [ ] Create a mail-enabled security group, for example `pta-tools-calendars@wilderptsa.net`, and add `watchdogscalendar@wilderptsa.net` and any other target mailbox.
-- [ ] In Exchange Online PowerShell:
-
-```powershell
-Get-ApplicationAccessPolicy | Where-Object AppId -eq '<Application (client) ID>'   # see what already applies
-New-ApplicationAccessPolicy -AppId '<Application (client) ID>' -PolicyScopeGroupId pta-tools-calendars@wilderptsa.net -AccessRight RestrictAccess -Description 'PTA Tools: calendar series mailboxes only'
-Test-ApplicationAccessPolicy -Identity watchdogscalendar@wilderptsa.net -AppId '<Application (client) ID>'   # Granted
-Test-ApplicationAccessPolicy -Identity <some-other-user>@wilderptsa.net -AppId '<Application (client) ID>'  # Denied
-```
-
-- [ ] **Caution:** an application access policy restricts **all** of the app's Exchange application permissions, not just calendars. If the same app registration sends mail with the `Mail.Send` application permission from mailboxes outside the group, those sends start failing. That is another reason to prefer option A.
-
-**3. Verify**
-
-- [ ] WordPress → PTA Tools → Calendar → **Series** → Check access for the WatchDOGS mapping. Expect a green notice. With option A the token shows no `Calendars.ReadWrite` role, which is expected, because Exchange enforces RBAC for Applications server-side.
-- [ ] Create a short test series (two dates) on a test calendar, check it appears in Outlook as an event of that mailbox with no invitation, edit it, then delete it.
-
-The shared mailbox needs no licence, password or sign-in. App-only access works even though its user account is disabled in Entra, which is how shared mailboxes are set up.
+App-only needs the tenant ID (not `common`). Its Check access lists the token's application roles.
 
 ## Testing
 
 ```bash
 php tests/test-calendar-series.php              # create, edit, exclude, re-include, sync without duplicates, sheets, conflicts, delete
-php tests/test-calendar-series-permissions.php  # missing permission, token failures, roles, admin-only gates
+php tests/test-calendar-series-auth.php         # PKCE connect, encrypted token store, refresh, revocation, disconnect, mode selection, delegated access check
+php tests/test-calendar-series-permissions.php  # app-only mode: missing permission, token failures, roles; admin-only gates
 tests/run-all.sh
 ```
 
-Graph is mocked with a fake Exchange mailbox (`tests/calendar-series-fixture.php`). It changes occurrence IDs when the schedule changes, brings back deleted dates and drops exceptions on a schedule rewrite, as Exchange does.
+Graph is mocked with a fake Exchange mailbox (`tests/fake-exchange.php`). It changes occurrence IDs when the schedule changes, brings back deleted dates and drops exceptions on a schedule rewrite, as Exchange does. Microsoft's token endpoint is mocked per test.
 
 ## Known limits
 

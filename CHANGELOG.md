@@ -10,8 +10,13 @@ Release notes for PTA Tools, newest first. Earlier versions are on the [wiki cha
   - The plugin writes the series straight into that mailbox with Microsoft Graph (`POST /users/{mailbox}/calendars/{id}/events` with a recurrence, `PATCH` on edit). It is an event the mailbox organizes, not an invitation, so it never needs accepting and edits never lose acceptance. Excluded dates are deleted as occurrences.
   - Each date becomes a `pta_event` post carrying the occurrence ID, `seriesMasterId`, `iCalUId` and the series ID. A series record stores the master ID and the occurrence map.
   - The plugin owns series details. Changes made to the whole series in Outlook are flagged on the Series tab and in the log, and the admin chooses to push the plugin version or use Outlook's. Single dates changed or deleted in Outlook are kept. A save that would make Exchange discard them, or that removes dates with volunteer sign-ups, asks first. Full rules are in [docs/calendar-recurring-series.md](docs/calendar-recurring-series.md).
-  - **Check access** tests the Graph permission read-only. A missing permission gives an admin message naming the mailbox, the `Calendars.ReadWrite` application permission and the Exchange role, and leaves nothing half-written.
-- Series writes use an app-only Graph token (client credentials) from the calendar app registration. They need `Calendars.ReadWrite` as an application permission, preferably scoped to the calendar mailboxes with Exchange RBAC for Applications. The doc has the Entra and Exchange checklist.
+  - **Check access** reads the target calendar and whether the signed-in account can edit it, without writing anything. A missing permission gives an admin message naming the account, the mailbox and what to grant, and leaves nothing half-written.
+- Series are written as a **connected Microsoft account** (delegated) by default. An administrator clicks **Connect** on the Series tab and signs in as the mailbox owner or a delegate (OAuth 2.0 authorization code + PKCE, `Calendars.ReadWrite` and `Calendars.ReadWrite.Shared`).
+  - Tokens are stored encrypted, refreshed automatically and never logged.
+  - Expired or revoked sign-ins show a **Reconnect** notice on PTA Tools screens. **Disconnect** deletes the stored tokens.
+  - An app-only mode (`Calendars.ReadWrite` application permission) is available under Sign-in mode.
+  - The doc has the Entra redirect URI and permission steps, and the Exchange calendar-permission commands.
+- `PTA_TOOLS_TOKEN_KEY` (`wp-config.php` constant or environment variable) sets the key used to encrypt stored tokens. Without it, a random key is kept in its own option.
 
 ### Fixed
 

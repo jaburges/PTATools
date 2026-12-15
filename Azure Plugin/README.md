@@ -157,7 +157,8 @@ Add these **Microsoft Graph** permissions based on modules you'll use:
 | `User.Read.All` | Application | SSO (user sync) |
 | `Calendars.Read` | Delegated | Calendar Embed, Calendar Sync |
 | `Calendars.ReadWrite` | Delegated | Calendar Sync (two-way) |
-| `Calendars.ReadWrite` | Application, scoped to the series mailboxes ([how](../docs/calendar-recurring-series.md#microsoft-graph-permissions)) | Calendar Series |
+| `Calendars.ReadWrite.Shared` | Delegated (connected account; [how](../docs/calendar-recurring-series.md#microsoft-graph-sign-in-and-permissions)) | Calendar Series (default mode) |
+| `Calendars.ReadWrite` | Application, scoped to the series mailboxes | Calendar Series (optional app-only mode) |
 | `Mail.Send` | Delegated + Application | Email module |
 | `Group.Read.All` | Application | PTA Groups sync |
 | `Group.ReadWrite.All` | Application | PTA Groups sync (write) |
@@ -248,7 +249,7 @@ Dependencies: None (uses the plugin's own pta_event CPT)
 ### Calendar Series
 ```
 Location: Azure Plugin → Calendar → Series (administrators only)
-Credentials: App-only Graph token; Calendars.ReadWrite application permission, scoped to the target mailboxes
+Credentials: Connected Microsoft account (delegated, PKCE; Calendars.ReadWrite + Calendars.ReadWrite.Shared), or optionally app-only
 ```
 - Create, edit and delete weekly or monthly series in WordPress; the plugin writes them into a mapped mailbox calendar (organizer-owned, no invitation to accept)
 - Excluded dates are deleted as occurrences in Outlook
