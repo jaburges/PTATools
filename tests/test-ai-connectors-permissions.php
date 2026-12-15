@@ -112,9 +112,9 @@ $t->check(current_user_can('delete_posts') && current_user_can('edit_pages'), 't
 $shop_tools = tools_for(2, $ALL);
 $t->check(!in_array('pta_create_content', $shop_tools, true) && !in_array('pta_trash_content', $shop_tools, true), 'so the grid is what keeps page tools from shop managers');
 
-$t->equals(array('content', 'content_create', 'media', 'reports'), Azure_AI_Connectors_Access::groups_for(3), 'groups_for lists an Azure AD user\'s groups');
+$t->equals(array('content', 'content_create', 'media', 'volunteer', 'reports'), Azure_AI_Connectors_Access::groups_for(3), 'groups_for lists an Azure AD user\'s groups');
 $t->equals(array_keys(Azure_AI_Connectors_Access::groups()), Azure_AI_Connectors_Access::groups_for(1), 'administrators get every group, including admin');
-$t->equals(array('content', 'content_create', 'media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'), Azure_AI_Connectors_Access::groups_for(9), 'groups combine across roles');
+$t->equals(array('content', 'content_create', 'media', 'volunteer', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'), Azure_AI_Connectors_Access::groups_for(9), 'groups combine across roles');
 
 // ─── Changing the grid ───────────────────────────────────────────────
 
@@ -275,7 +275,7 @@ $t->check($res['result']['isError'] === true && strpos($res['result']['content']
 $who = call_tool(3, 'pta_whoami', array());
 $data = $who['result']['structuredContent'];
 $t->equals(3, $data['user']['id'], 'whoami reports the connected account');
-$t->equals(array('content', 'content_create', 'media', 'reports'), array_column($data['access']['groups'], 'group'), 'whoami lists the Azure AD user\'s access groups');
+$t->equals(array('content', 'content_create', 'media', 'volunteer', 'reports'), array_column($data['access']['groups'], 'group'), 'whoami lists the Azure AD user\'s access groups');
 $t->check($data['access']['groups'][0]['label'] !== '', 'with labels');
 $t->equals('https://example.test/wp-json/pta-tools/v1/mcp', $data['site']['mcp_url'], 'whoami gives the MCP URL');
 
