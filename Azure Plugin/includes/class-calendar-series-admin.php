@@ -11,6 +11,7 @@
  *   azure_calendar_series_disconnect  delete the stored delegated tokens
  *   azure_calendar_series_mode     delegated (default) or app-only
  *   azure_calendar_mapping_mcp     per-calendar "Allow MCP control"
+ *   azure_calendar_district_url    school district calendar (ICS) URL for skip-date suggestions
  *
  * Series save/delete/resolve/check: Event Managers (pta_manage_calendar_series)
  * and administrators. Connect, Disconnect, sign-in mode and MCP control:
@@ -44,6 +45,7 @@ class Azure_Calendar_Series_Admin {
         add_action('admin_post_azure_calendar_series_disconnect', array($this, 'handle_disconnect'));
         add_action('admin_post_azure_calendar_series_mode', array($this, 'handle_mode'));
         add_action('admin_post_azure_calendar_mapping_mcp', array($this, 'handle_mapping_mcp'));
+        add_action('admin_post_azure_calendar_district_url', array($this, 'handle_district_url'));
         add_action('admin_notices', array($this, 'reconnect_notice'));
         add_action('admin_menu', array($this, 'register_event_manager_menu'), 20);
     }
@@ -316,6 +318,32 @@ class Azure_Calendar_Series_Admin {
             Azure_Database::log_activity('calendar', $allowed ? 'mapping_mcp_control_on' : 'mapping_mcp_control_off', 'mapping', (string) $mapping_id);
         }
         wp_safe_redirect(add_query_arg('mcp_saved', $allowed ? 'on' : 'off', admin_url('admin.php?page=azure-plugin-calendar&tab=sync')));
+        exit;
+    }
+
+    public function handle_district_url() {
+        $this->require_admin();
+        check_admin_referer('azure_calendar_district_url');
+        $raw = isset($_POST['district_url']) ? (string) wp_unslash($_POST['district_url']) : '';
+        $saved = Azure_Calendar_District_Feed::set_url($raw);
+        $back = admin_url('admin.php?page=azure-plugin-calendar&tab=sync');
+        if (is_wp_error($saved)) {
+            self::set_notice('error', $saved->get_error_message());
+        } elseif (Azure_Calendar_District_Feed::url() === '') {
+            self::set_notice('success', __('District calendar removed. Series previews use calendar events and federal holidays only.', 'azure-plugin'));
+        } else {
+            $feed = Azure_Calendar_District_Feed::events();
+            if ($feed['status'] === 'ok') {
+                self::set_notice('success', sprintf(
+                    /* translators: %d: number of all-day events read */
+                    __('District calendar saved. Read %d all-day event(s) to suggest as skip dates in series previews.', 'azure-plugin'),
+                    count($feed['events'])
+                ));
+            } else {
+                self::set_notice('warning', __('District calendar saved, but it could not be read yet: ', 'azure-plugin') . $feed['message']);
+            }
+        }
+        wp_safe_redirect($back);
         exit;
     }
 

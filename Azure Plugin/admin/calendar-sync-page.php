@@ -345,6 +345,36 @@ $frequency_labels = array(
         <?php endif; ?>
     </div>
 
+    <!-- School district calendar -->
+    <div class="azure-card" id="district-calendar">
+        <h2 style="display:flex;align-items:center;gap:8px;">
+            <span class="dashicons dashicons-welcome-learn-more"></span>
+            <?php esc_html_e('School district calendar', 'azure-plugin'); ?>
+        </h2>
+        <?php
+        $district_notice = class_exists('Azure_Calendar_Series_Admin') ? Azure_Calendar_Series_Admin::take_notice() : null;
+        $district_url = class_exists('Azure_Calendar_District_Feed') ? Azure_Calendar_District_Feed::url() : '';
+        ?>
+        <?php if ($district_notice): ?>
+            <div class="notice notice-<?php echo esc_attr($district_notice['type'] === 'error' ? 'error' : ($district_notice['type'] === 'warning' ? 'warning' : 'success')); ?> inline"><p><?php echo esc_html($district_notice['message']); ?></p></div>
+        <?php endif; ?>
+        <p class="description">
+            <?php esc_html_e('Optional. The ICS (iCalendar) address of your school district\'s calendar. Series previews then suggest its all-day events (no-school days, breaks, conferences) as dates to exclude, labelled "District calendar". It is read on the server, cached for six hours, and if it cannot be read the preview still works and shows a warning.', 'azure-plugin'); ?>
+        </p>
+        <?php if (current_user_can('manage_options')): ?>
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input type="hidden" name="action" value="azure_calendar_district_url">
+                <?php wp_nonce_field('azure_calendar_district_url'); ?>
+                <label for="district-url" class="screen-reader-text"><?php esc_html_e('District calendar URL', 'azure-plugin'); ?></label>
+                <input type="url" id="district-url" name="district_url" class="large-text" style="max-width:560px;" value="<?php echo esc_attr($district_url); ?>" placeholder="https://www.example-district.org/calendar.ics">
+                <button type="submit" class="button button-primary"><?php esc_html_e('Save', 'azure-plugin'); ?></button>
+            </form>
+            <p class="description"><?php esc_html_e('http://, https:// or webcal:// links. Leave blank to turn it off.', 'azure-plugin'); ?></p>
+        <?php else: ?>
+            <p><?php echo $district_url !== '' ? esc_html($district_url) : esc_html__('Not set.', 'azure-plugin'); ?></p>
+        <?php endif; ?>
+    </div>
+
     <!-- Sync History -->
     <div class="azure-card">
         <h2 style="display:flex;align-items:center;gap:8px;">

@@ -1248,6 +1248,7 @@ class AzurePlugin {
                     'class-token-crypto.php',
                     'class-calendar-series-auth.php',
                     'class-calendar-series-roles.php',
+                    'class-calendar-district-feed.php',
                     'class-calendar-series-graph.php',
                     'class-calendar-series-manager.php',
                     'class-calendar-series-admin.php',

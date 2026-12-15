@@ -217,9 +217,18 @@ $t->equals($before, count($w['exchange']->calls), 'and makes no Graph calls for 
 $t->equals(8, count($data['pattern_dates']), 'eight Mondays between Jan 4 and Feb 22');
 $t->equals(array('2027-02-15'), $data['excluded_dates'], 'the exclusion is applied');
 $t->equals(7, $data['count'], 'leaving seven dates');
-$t->equals(array('2027-01-18'), array_column($data['suggested_exclusions'], 'date'), 'Martin Luther King Jr. Day is suggested (Presidents\' Day is already excluded)');
-$t->check(strpos($data['suggested_exclusions'][0]['reason'], 'Martin Luther King') !== false, 'with its name');
+$federal = array_values(array_filter($data['suggested_exclusions'], function ($s) { return $s['source'] === 'federal_holidays'; }));
+$t->equals(array('2027-01-18'), array_column($federal, 'date'), 'Martin Luther King Jr. Day is suggested (Presidents\' Day is already excluded)');
+$t->check(strpos($federal[0]['reason'], 'Martin Luther King') !== false && $federal[0]['source_label'] === 'US federal holiday', 'with its name and source label');
 $t->equals(array('2027-02-01'), array_column($data['overlaps'], 'date'), 'an existing event at the same time on that calendar is reported');
+$clash = array_values(array_filter($data['suggested_exclusions'], function ($s) { return $s['source'] === 'calendar'; }));
+$t->check(count($clash) === 1 && $clash[0]['date'] === '2027-02-01' && strpos($clash[0]['source_label'], 'Calendar: ') === 0, 'and suggested as a skip date labelled with its calendar');
+$t->equals(array('calendar', 'federal_holidays', 'district'), array_keys($data['exclusion_sources']), 'all three sources are reported by default');
+$t->equals('not_configured', $data['exclusion_sources']['district']['status'], 'the district feed is not set up on this site');
+list($err, $data) = cal(7, 'cal_preview_series', series_args(array('excluded_dates' => array('2027-02-15'), 'exclusion_sources' => array('federal_holidays'))));
+$t->check(!$err && array_values(array_unique(array_column($data['suggested_exclusions'], 'source'))) === array('federal_holidays') && $data['exclusion_sources']['calendar']['status'] === 'skipped', 'exclusion_sources limits the preview to the chosen sources');
+list($err, , $text) = cal(7, 'cal_preview_series', series_args(array('exclusion_sources' => array('astrology'))));
+$t->check($err && strpos($text, 'exclusion_sources can contain') !== false, 'unknown sources are rejected');
 $t->equals('Monday', $data['occurrences'][0]['weekday'], 'occurrences carry their weekday');
 list($err, $data) = cal(7, 'cal_preview_series', series_args(array('excluded_dates' => array('2027-01-19'))));
 $t->check(!$err && $data['valid'] === false && strpos($data['errors'], 'not in the series: 2027-01-19') !== false, 'an excluded date that is not a Monday is flagged, not written');
@@ -280,9 +289,42 @@ list($err, $data, $text) = cal(7, 'cal_delete_series', array('id' => $board['id'
 $t->check($err && $data['code'] === 'confirm_required', 'delete without confirm=true is refused');
 $t->check(($data['preview']['website_events'] ?? 0) === 6 && isset($data['preview']['signups_lost']), 'and previews the six events and the sign-ups that would go');
 $t->check(isset($w['exchange']->masters['M3']), 'the series is still in Outlook');
+AI_Test::login(7);
+$t->check(!current_user_can('manage_options') && current_user_can('pta_manage_calendar_series'), 'the caller is an Event Manager, not an administrator');
 list($err, $data) = cal(7, 'cal_delete_series', array('id' => $board['id'], 'confirm' => true));
-$t->check(!$err && $data['deleted'] === true, 'with confirm=true it is deleted');
+$t->check(!$err && $data['deleted'] === true, 'an Event Manager deletes a whole series with confirm=true');
 $t->check(!isset($w['exchange']->masters['M3']), 'from Outlook too');
+
+// ─── MCP control off = read-only (explicit) ─────────────────────────────
+Azure_Calendar_Mapping_Manager::set_mcp_allowed(1, false);
+foreach (array(
+    array('cal_list_calendars', array()),
+    array('cal_list_series', array('mapping_id' => 1)),
+    array('cal_get_series', array('id' => $wd['id'])),
+    array('cal_preview_series', array('id' => $wd['id'], 'location' => 'Gym')),
+    array('cal_preview_series', series_args()),
+) as list($tool, $args)) {
+    list($err) = cal(7, $tool, $args);
+    $t->check(!$err, "MCP control off: {$tool} still works (read-only)");
+}
+$writes_before = $w['exchange']->count_calls('POST') + $w['exchange']->count_calls('PATCH') + $w['exchange']->count_calls('DELETE');
+foreach (array(
+    array('cal_create_series', series_args(array('title' => 'Blocked'))),
+    array('cal_update_series', array('id' => $wd['id'], 'location' => 'Gym')),
+    array('cal_update_series', array('id' => $wd['id'], 'add_excluded_dates' => array('2027-02-08'), 'confirm' => true)),
+    array('cal_delete_series', array('id' => $wd['id'], 'confirm' => true)),
+) as list($tool, $args)) {
+    list($err, $data) = cal(7, $tool, $args);
+    $t->check($err && ($data['code'] ?? '') === 'mcp_control_off', "MCP control off: {$tool} is refused");
+}
+$t->equals($writes_before, $w['exchange']->count_calls('POST') + $w['exchange']->count_calls('PATCH') + $w['exchange']->count_calls('DELETE'), 'MCP control off: nothing is written to Outlook');
+foreach (array('cal_list_calendars', 'cal_list_series', 'cal_get_series', 'cal_preview_series') as $tool) {
+    $t->check(stripos(Azure_AI_Connectors_Registry::get($tool)['description'], 'MCP control off') !== false, "{$tool} says it works with MCP control off");
+}
+foreach (array('cal_create_series', 'cal_update_series', 'cal_delete_series') as $tool) {
+    $t->check(strpos(Azure_AI_Connectors_Registry::get($tool)['description'], 'Refused unless the calendar has "Allow MCP control" on') !== false, "{$tool} says it is refused with MCP control off");
+}
+Azure_Calendar_Mapping_Manager::set_mcp_allowed(1, true);
 
 // ─── Shared sign-in states ──────────────────────────────────────────────
 (new Azure_Calendar_Series_Auth())->mark_needs_reconnect('invalid_grant AADSTS50173');

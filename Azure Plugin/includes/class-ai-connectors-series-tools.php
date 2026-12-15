@@ -14,9 +14,12 @@
  *                        edit would remove sign-ups or Outlook changes
  *   cal_delete_series    destructive, confirm=true (preview without it)
  *
- * Reads work on every mapped calendar. Writes need the calendar's
- * "Allow MCP control" switch (Calendar → Sync, administrators only), off by
- * default. Access needs the pta_manage_calendar_series capability (Event
+ * MCP control off means read-only, by design: list, get and preview work on
+ * every mapped calendar whatever its "Allow MCP control" switch says, and
+ * report mcp_control so the assistant can explain. Create, update and delete
+ * are refused server-side (guard_calendar) unless the switch is on. The
+ * switch is set per calendar on Calendar → Sync by administrators and is off
+ * by default. Access needs the pta_manage_calendar_series capability (Event
  * Manager role) or manage_options, plus the calendar_series /
  * calendar_series_edit role-grid groups, which no role gets by default.
  *
@@ -48,7 +51,7 @@ final class Azure_AI_Connectors_Series_Tools {
             'class-calendar-connections.php', 'class-calendar-auth.php', 'class-calendar-graph-api.php',
             'class-calendar-mapping-manager.php', 'class-calendar-sync-engine.php', 'class-token-crypto.php',
             'class-calendar-series-auth.php', 'class-calendar-series-graph.php', 'class-calendar-series-manager.php',
-            'class-calendar-series-roles.php', 'class-volunteer-signup.php',
+            'class-calendar-series-roles.php', 'class-calendar-district-feed.php', 'class-volunteer-signup.php',
         ) as $file) {
             require_once $dir . $file;
         }
@@ -82,30 +85,32 @@ final class Azure_AI_Connectors_Series_Tools {
 
         $tools = array(
             'cal_list_calendars' => array('List mapped calendars',
-                'Every calendar mapped in the Calendar module (mailbox, category, number of series) and whether AI assistants may create or change series on it (mcp_control).',
+                'Every calendar mapped in the Calendar module (mailbox, category, number of series) and whether AI assistants may create or change series on it (mcp_control). Read-only; lists calendars with MCP control off too.',
                 $policy::KIND_READ, self::READ_GROUP, array(), array()),
             'cal_list_series' => array('List recurring series',
-                'Recurring series the site manages, with their calendar, pattern, dates, times, excluded-date count and any changes made in Outlook.',
+                'Recurring series the site manages, with their calendar, pattern, dates, times, excluded-date count and any changes made in Outlook. Read-only; works on calendars with MCP control off.',
                 $policy::KIND_READ, self::READ_GROUP, $mapping, array()),
             'cal_get_series' => array('Get a recurring series',
-                'One series with every date it produces, its excluded dates, Outlook-side changes and linked volunteer series templates (counts only).',
+                'One series with every date it produces, its excluded dates, Outlook-side changes and linked volunteer series templates (counts only). Read-only; works on calendars with MCP control off.',
                 $policy::KIND_READ, self::READ_GROUP, $id, array('id')),
             'cal_preview_series' => array('Preview a recurring series',
-                'Dry run: the dates a new series (send mapping_id and the fields) or an edit (send id and the changed fields) would produce, US federal holidays on those dates as suggested exclusions, overlapping events on the same calendar, and for an edit the dates and sign-ups it would remove. Writes nothing. Use it to propose excluded dates (no-school days, holidays) to the user before creating or updating.',
-                $policy::KIND_READ, self::READ_GROUP, array('id' => array('type' => 'integer', 'minimum' => 1, 'description' => 'Series to preview an edit of. Omit for a new series.')) + $mapping + $fields + $add_excluded, array()),
+                'Dry run: the dates a new series (send mapping_id and the fields) or an edit (send id and the changed fields) would produce, suggested exclusions labelled by source (calendar: clashing or all-day events already on the mapped calendars; federal_holidays; district: the school district calendar feed if an admin set one), and for an edit the dates and sign-ups it would remove. Writes nothing and works on calendars with MCP control off. Use it to propose excluded dates to the user before creating or updating.',
+                $policy::KIND_READ, self::READ_GROUP, array('id' => array('type' => 'integer', 'minimum' => 1, 'description' => 'Series to preview an edit of. Omit for a new series.')) + $mapping + $fields + $add_excluded + array(
+                    'exclusion_sources' => array('type' => 'array', 'maxItems' => 3, 'items' => array('type' => 'string'), 'description' => 'Which skip-date sources to include: calendar, federal_holidays, district. Default: all available.'),
+                ), array()),
             'cal_create_series' => array('Create a recurring series',
-                'Create a series in a mapped calendar\'s mailbox (an organizer-owned event, no invitation) and add its dates to the website calendar. Run cal_preview_series first and agree the excluded dates with the user. The calendar must have "Allow MCP control" on. Optionally create a volunteer sheet for every date, or link an existing sheet, with volunteer_sheet.',
+                'Create a series in a mapped calendar\'s mailbox (an organizer-owned event, no invitation) and add its dates to the website calendar. Run cal_preview_series first and agree the excluded dates with the user. Refused unless the calendar has "Allow MCP control" on. Optionally create a volunteer sheet for every date, or link an existing sheet, with volunteer_sheet.',
                 $policy::KIND_CREATE, self::EDIT_GROUP, $mapping + $fields + array(
                     'volunteer_sheet' => array('type' => 'object', 'description' => '{"sheet_id": 12} links an existing sheet as the template for every date; {"title": "...", "slots": [{"name": "...", "spots_needed": 2}]} creates one. Needs the volunteer create/edit access.'),
                 ), array('mapping_id', 'title', 'pattern_type', 'start_date', 'end_date', 'start_time', 'end_time')),
             'cal_update_series' => array('Update a recurring series',
-                'Change only the fields you send. If the edit would remove dates that have volunteer sign-ups, or discard single-date changes made in Outlook, nothing is changed and a preview of what would be lost comes back; show it to the user and call again with confirm=true only after they agree. The calendar must have "Allow MCP control" on.',
+                'Change only the fields you send. If the edit would remove dates that have volunteer sign-ups, or discard single-date changes made in Outlook, nothing is changed and a preview of what would be lost comes back; show it to the user and call again with confirm=true only after they agree. Refused unless the calendar has "Allow MCP control" on.',
                 $policy::KIND_UPDATE, self::EDIT_GROUP, $id + $fields + $add_excluded + array(
                     'restore_outlook_deleted' => array('type' => 'boolean', 'description' => 'Bring back dates deleted in Outlook if the schedule is rebuilt.'),
                     'confirm' => array('type' => 'boolean', 'description' => 'Only after the user agreed to the losses in the preview.'),
                 ), array('id')),
             'cal_delete_series' => array('Delete a recurring series',
-                'Delete the series from the mailbox calendar and its dates from the website. Volunteer sheets on those dates and their sign-ups are deleted; series templates are kept. Without confirm=true it returns what would be lost.',
+                'Delete the series from the mailbox calendar and its dates from the website. Volunteer sheets on those dates and their sign-ups are deleted; series templates are kept. Without confirm=true it returns what would be lost. Refused unless the calendar has "Allow MCP control" on.',
                 $policy::KIND_DESTRUCTIVE, self::EDIT_GROUP, $id, array('id')),
         );
 
@@ -267,7 +272,11 @@ final class Azure_AI_Connectors_Series_Tools {
             }
             $input = self::merge_excluded($input, $args, array());
         }
-        return self::manager()->preview($input, $id) + array('written' => false);
+        $sources = isset($args['exclusion_sources']) ? Azure_Calendar_Series_Manager::exclusion_sources($args['exclusion_sources']) : null;
+        if ($sources === array()) {
+            throw new InvalidArgumentException('exclusion_sources can contain calendar, federal_holidays and district.');
+        }
+        return self::manager()->preview($input, $id, $sources) + array('written' => false);
     }
 
     // ─── Writes ──────────────────────────────────────────────────────
@@ -368,6 +377,9 @@ final class Azure_AI_Connectors_Series_Tools {
 
     /**
      * WP_Error when AI tools may not write to this calendar, else null.
+     * Called by every write tool (create, update, delete) and never by the
+     * read tools: with the switch off a calendar stays readable and
+     * previewable, but nothing on it can be created, changed or deleted.
      */
     public static function guard_calendar($mapping_id) {
         $mapping = (new Azure_Calendar_Mapping_Manager())->get_mapping_by_id((int) $mapping_id);

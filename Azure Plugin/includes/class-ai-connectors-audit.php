@@ -130,6 +130,9 @@ class Azure_AI_Connectors_Audit {
                 $out[$key] = $args[$key];
             }
         }
+        if (isset($args['exclusion_sources']) && is_array($args['exclusion_sources'])) {
+            $out['exclusion_sources'] = array_values(array_intersect(array('calendar', 'federal_holidays', 'district'), $args['exclusion_sources']));
+        }
         $fields = array_intersect(array_keys($args), array('title', 'description', 'category', 'location', 'days_of_week', 'start_time', 'end_time', 'volunteer_sheet'));
         if ($fields) {
             $out['fields'] = array_values($fields);

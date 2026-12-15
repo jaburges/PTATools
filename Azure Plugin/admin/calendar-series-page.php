@@ -250,7 +250,7 @@ if ($is_new || $edit_id):
                     $excluded_set = array_flip((array) $preview['excluded_dates']);
                     $holiday_set = array();
                     foreach ((array) ($preview['suggested_exclusions'] ?? array()) as $h) {
-                        $holiday_set[$h['date']] = $h['reason'];
+                        $holiday_set[$h['date']] = trim(($holiday_set[$h['date']] ?? '') . ' · ' . $h['source_label'] . ': ' . $h['reason'], ' ·');
                     }
                     foreach ((array) $preview['pattern_dates'] as $date):
                         $is_ex = isset($excluded_set[$date]);
@@ -262,22 +262,41 @@ if ($is_new || $edit_id):
                         </span>
                     <?php endforeach; ?>
                 </div>
-                <p class="description"><?php esc_html_e('Struck through: excluded. Yellow: a US federal holiday that is still in the series — check the school calendar and add it to Excluded dates if there is no school.', 'azure-plugin'); ?></p>
+                <p class="description"><?php esc_html_e('Struck through: excluded. Yellow: a suggested skip date (see the list below) that is still in the series. Add the ones that apply to Excluded dates.', 'azure-plugin'); ?></p>
             <?php endif; ?>
+            <?php foreach ((array) ($preview['warnings'] ?? array()) as $warning): ?>
+                <p style="color:#996800;"><span class="dashicons dashicons-warning"></span> <?php echo esc_html($warning); ?></p>
+            <?php endforeach; ?>
             <?php if (!empty($preview['suggested_exclusions'])): ?>
-                <ul style="list-style:disc;margin-left:20px;">
-                    <?php foreach ($preview['suggested_exclusions'] as $h): ?>
-                        <li><?php echo esc_html($h['date'] . ' — ' . $h['reason']); ?></li>
+                <p><strong><?php esc_html_e('Suggested skip dates', 'azure-plugin'); ?></strong></p>
+                <ul style="margin-left:4px;">
+                    <?php
+                    $source_colors = array('calendar' => '#2271b1', 'federal_holidays' => '#8a6d00', 'district' => '#1f6e2a');
+                    foreach ($preview['suggested_exclusions'] as $h):
+                        ?>
+                        <li style="margin:3px 0;">
+                            <code><?php echo esc_html($h['date']); ?></code>
+                            <span style="display:inline-block;font-size:11px;padding:1px 6px;border-radius:3px;color:#fff;background:<?php echo esc_attr($source_colors[$h['source']] ?? '#50575e'); ?>;"><?php echo esc_html($h['source_label']); ?></span>
+                            <?php echo esc_html($h['reason']); ?>
+                            <?php if (!empty($h['likely_no_school'])): ?>
+                                <em style="color:#646970;"><?php esc_html_e('(looks like no school)', 'azure-plugin'); ?></em>
+                            <?php endif; ?>
+                        </li>
                     <?php endforeach; ?>
                 </ul>
             <?php endif; ?>
-            <?php if (!empty($preview['overlaps'])): ?>
-                <p><strong><?php esc_html_e('Overlaps with other events on this calendar:', 'azure-plugin'); ?></strong></p>
-                <ul style="list-style:disc;margin-left:20px;">
-                    <?php foreach ($preview['overlaps'] as $o): ?>
-                        <li><?php echo esc_html(sprintf('%s %s–%s %s', $o['date'], $o['start'], $o['end'], $o['title'])); ?></li>
-                    <?php endforeach; ?>
-                </ul>
+            <?php if (!empty($preview['exclusion_sources'])): ?>
+                <p class="description">
+                    <?php
+                    $bits = array();
+                    foreach ($preview['exclusion_sources'] as $src) {
+                        $state = $src['status'] === 'ok' ? sprintf(_n('%d suggestion', '%d suggestions', (int) $src['count'], 'azure-plugin'), (int) $src['count'])
+                            : ($src['status'] === 'not_configured' ? __('not set up', 'azure-plugin') : ($src['status'] === 'error' ? __('could not be read', 'azure-plugin') : __('off', 'azure-plugin')));
+                        $bits[] = $src['label'] . ': ' . $state;
+                    }
+                    echo esc_html(__('Sources checked — ', 'azure-plugin') . implode('; ', $bits));
+                    ?>
+                </p>
             <?php endif; ?>
             <?php if (!empty($preview['changes'])): $ch = $preview['changes']; ?>
                 <p>
