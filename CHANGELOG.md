@@ -2,6 +2,28 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
+## 3.147.220 — Recurring series written from WordPress
+
+### Added
+
+- **Calendar → Series** (administrators only) creates, edits and deletes recurring series in WordPress: title, weekly or monthly pattern (interval, weekdays, day of the month or nth weekday), start and end dates, start and end time, time zone (default America/Los_Angeles), location, category, excluded dates such as no-school Fridays, and the target calendar from the existing calendar mappings.
+  - The plugin writes the series straight into that mailbox with Microsoft Graph (`POST /users/{mailbox}/calendars/{id}/events` with a recurrence, `PATCH` on edit). It is an event the mailbox organizes, not an invitation, so it never needs accepting and edits never lose acceptance. Excluded dates are deleted as occurrences.
+  - Each date becomes a `pta_event` post carrying the occurrence ID, `seriesMasterId`, `iCalUId` and the series ID. A series record stores the master ID and the occurrence map.
+  - The plugin owns series details. Changes made to the whole series in Outlook are flagged on the Series tab and in the log, and the admin chooses to push the plugin version or use Outlook's. Single dates changed or deleted in Outlook are kept. A save that would make Exchange discard them, or that removes dates with volunteer sign-ups, asks first. Full rules are in [docs/calendar-recurring-series.md](docs/calendar-recurring-series.md).
+  - **Check access** reads the target calendar and whether the signed-in account can edit it, without writing anything. A missing permission gives an admin message naming the account, the mailbox and what to grant, and leaves nothing half-written.
+- Series are written as a **connected Microsoft account** (delegated) by default. An administrator clicks **Connect** on the Series tab and signs in as the mailbox owner or a delegate (OAuth 2.0 authorization code + PKCE, `Calendars.ReadWrite` and `Calendars.ReadWrite.Shared`).
+  - Tokens are stored encrypted, refreshed automatically and never logged.
+  - Expired or revoked sign-ins show a **Reconnect** notice on PTA Tools screens. **Disconnect** deletes the stored tokens.
+  - An app-only mode (`Calendars.ReadWrite` application permission) is available under Sign-in mode.
+  - The doc has the Entra redirect URI and permission steps, and the Exchange calendar-permission commands.
+- `PTA_TOOLS_TOKEN_KEY` (`wp-config.php` constant or environment variable) sets the key used to encrypt stored tokens. Without it, a random key is kept in its own option.
+
+### Fixed
+
+- When Outlook gives the dates of a recurring series new IDs (for example after its time changes), Calendar Sync now keeps the same events instead of creating new ones and trashing the old. Volunteer sign-up sheets and sign-ups on those dates are no longer deleted. Matching falls back from the Outlook ID to the `iCalUId`, then to the series master and original date.
+
+- Calendar series updates stop on malformed or incomplete Outlook responses. Failed occurrence writes block cleanup. A change of Outlook ID no longer bypasses manual trash or detaches sign-ups from a returning sync-trashed occurrence.
+
 ## 3.147.219 — Volunteer sign-ups in AI Connectors
 
 ### Added

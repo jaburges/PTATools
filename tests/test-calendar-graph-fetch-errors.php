@@ -134,6 +134,15 @@ $t->check($events === array() && $api->get_last_fetch_error() === null, 'a genui
 
 // Paging: follows @odata.nextLink.
 $api = fresh_api();
+WP_Shim::on_request('/calendarView', 200, '{"value":[],"@odata.count":21}');
+fetch($api);
+$t->check($api->get_last_fetch_error() !== null, 'a misleading empty list with a nonzero count cannot prune');
+$api = fresh_api();
+WP_Shim::on_request('/calendarView', 200, array('value' => array(graph_event('dup'), graph_event('dup'))));
+fetch($api);
+$t->check($api->get_last_fetch_error() !== null, 'duplicate occurrences are not a complete calendar');
+
+$api = fresh_api();
 WP_Shim::on_request('/calendarView?', 200, array(
     'value' => array(graph_event('p1-a'), graph_event('p1-b')),
     '@odata.nextLink' => 'https://graph.microsoft.com/v1.0/next-page-2',

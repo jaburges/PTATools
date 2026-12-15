@@ -94,6 +94,9 @@ $frequency_labels = array(
         <p>
             <?php esc_html_e('Map Outlook calendars to PTA event categories and pull events directly into pta_event posts. Outlook is the source of truth — any change there overwrites the local copy on the next sync.', 'azure-plugin'); ?>
         </p>
+        <p class="description">
+            <?php esc_html_e('Recurring series created on the Series tab are the exception: the plugin owns those, and Outlook-side changes to them are flagged on that tab.', 'azure-plugin'); ?>
+        </p>
     </div>
 
     <div class="azure-card ptsa-meetings-shortcode">

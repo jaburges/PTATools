@@ -26,6 +26,9 @@ class Azure_Calendar_Auth {
     private $settings;
     private $credentials;
 
+    /** @var string|null */
+    private $last_app_token_error = null;
+
     public function __construct() {
         // Ensure Azure_Settings is available before using it
         if (!class_exists('Azure_Settings')) {
@@ -557,6 +560,98 @@ class Azure_Calendar_Auth {
         return get_option('azure_calendar_tokens', array());
     }
     
+    /**
+     * App-only (client credentials) Graph token for the calendar app
+     * registration. Calendar series writes use this so events are created
+     * by the app directly in the target mailbox, with no delegated user.
+     *
+     * Graph decides what the token may do from the application permissions
+     * granted to the app (roles claim) or from Exchange RBAC for Applications
+     * (not visible in the token), so a token is no proof of write access.
+     *
+     * @param bool $force_refresh Skip the cached token.
+     * @return string|false
+     */
+    public function get_app_access_token($force_refresh = false) {
+        $this->last_app_token_error = null;
+        $client_id = (string) ($this->credentials['client_id'] ?? '');
+        $secret    = (string) ($this->credentials['client_secret'] ?? '');
+        $tenant_id = (string) ($this->credentials['tenant_id'] ?? '');
+        if ($client_id === '' || $secret === '') {
+            $this->last_app_token_error = 'The calendar app registration has no client ID or client secret configured.';
+            return false;
+        }
+        if ($tenant_id === '' || $tenant_id === 'common') {
+            $this->last_app_token_error = 'App-only Graph access needs the tenant ID (not "common") in the calendar credentials.';
+            return false;
+        }
+
+        $cache_key = 'azure_calendar_app_token_' . md5($tenant_id . '|' . $client_id);
+        if (!$force_refresh) {
+            $cached = get_transient($cache_key);
+            if (is_string($cached) && $cached !== '') {
+                return $cached;
+            }
+        }
+
+        $response = wp_remote_post("https://login.microsoftonline.com/{$tenant_id}/oauth2/v2.0/token", array(
+            'body' => array(
+                'client_id'     => $client_id,
+                'client_secret' => $secret,
+                'scope'         => 'https://graph.microsoft.com/.default',
+                'grant_type'    => 'client_credentials',
+            ),
+            'timeout' => 30,
+        ));
+
+        if (is_wp_error($response)) {
+            $this->last_app_token_error = 'Token request failed: ' . $response->get_error_message();
+            Azure_Logger::error('Calendar Auth: app token request failed - ' . $response->get_error_message(), 'Calendar');
+            return false;
+        }
+
+        $token_data = json_decode((string) wp_remote_retrieve_body($response), true);
+        if (!is_array($token_data) || empty($token_data['access_token'])) {
+            $err  = is_array($token_data) ? (string) ($token_data['error'] ?? 'unknown_error') : 'invalid_response';
+            $desc = is_array($token_data) ? (string) ($token_data['error_description'] ?? '') : '';
+            $this->last_app_token_error = trim("Microsoft refused the app token ({$err}). " . strtok($desc, "\r\n"));
+            Azure_Logger::error("Calendar Auth: app token error - {$err}: {$desc}", 'Calendar');
+            return false;
+        }
+
+        $ttl = max(60, (int) ($token_data['expires_in'] ?? 3600) - 120);
+        set_transient($cache_key, $token_data['access_token'], $ttl);
+        return (string) $token_data['access_token'];
+    }
+
+    /**
+     * Why the last get_app_access_token() call failed, or null.
+     *
+     * @return string|null
+     */
+    public function get_last_app_token_error() {
+        return $this->last_app_token_error;
+    }
+
+    /**
+     * Application roles in an access token's `roles` claim. The signature is
+     * not checked; this is only for telling an admin what was granted.
+     *
+     * @param string $jwt
+     * @return string[]
+     */
+    public static function token_roles($jwt) {
+        $parts = explode('.', (string) $jwt);
+        if (count($parts) < 2) {
+            return array();
+        }
+        $payload = json_decode((string) base64_decode(strtr($parts[1], '-_', '+/')), true);
+        if (!is_array($payload) || empty($payload['roles']) || !is_array($payload['roles'])) {
+            return array();
+        }
+        return array_values(array_map('strval', $payload['roles']));
+    }
+
     /**
      * Check if user is authenticated
      */

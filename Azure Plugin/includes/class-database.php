@@ -235,6 +235,47 @@ class Azure_Database {
             KEY last_sync (last_sync)
         ) $charset_collate;";
         
+        // Recurring series the plugin writes to a mailbox calendar
+        // (Calendar → Series). One row per series; its occurrences live
+        // as pta_event posts carrying _pta_series_id.
+        $table_calendar_series = $wpdb->prefix . 'azure_calendar_series';
+        $sql_calendar_series = "CREATE TABLE $table_calendar_series (
+            id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+            title varchar(255) NOT NULL DEFAULT '',
+            description longtext,
+            mapping_id bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+            mailbox_email varchar(255) NOT NULL DEFAULT '',
+            outlook_calendar_id text,
+            category_name varchar(255) NOT NULL DEFAULT '',
+            location varchar(255) NOT NULL DEFAULT '',
+            timezone varchar(64) NOT NULL DEFAULT 'America/Los_Angeles',
+            pattern_type varchar(20) NOT NULL DEFAULT 'weekly',
+            pattern_interval smallint(5) UNSIGNED NOT NULL DEFAULT 1,
+            days_of_week varchar(100) NOT NULL DEFAULT '',
+            day_of_month tinyint(3) UNSIGNED NOT NULL DEFAULT 0,
+            week_index varchar(10) NOT NULL DEFAULT '',
+            start_date date NOT NULL,
+            end_date date NOT NULL,
+            start_time varchar(5) NOT NULL DEFAULT '',
+            end_time varchar(5) NOT NULL DEFAULT '',
+            excluded_dates longtext,
+            series_master_id varchar(512) NOT NULL DEFAULT '',
+            ical_uid varchar(512) NOT NULL DEFAULT '',
+            transaction_id varchar(64) NOT NULL DEFAULT '',
+            occurrences longtext,
+            outlook_state longtext,
+            status varchar(20) NOT NULL DEFAULT 'active',
+            last_error text,
+            last_pushed_at datetime DEFAULT NULL,
+            created_by bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+            created_at datetime DEFAULT CURRENT_TIMESTAMP,
+            updated_at datetime DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY  (id),
+            KEY mapping_id (mapping_id),
+            KEY series_master_id (series_master_id(191)),
+            KEY status (status)
+        ) $charset_collate;";
+
         // OneDrive Media Files table for file mappings
         $table_onedrive_files = $wpdb->prefix . 'azure_onedrive_files';
         $sql_onedrive_files = "CREATE TABLE $table_onedrive_files (
@@ -687,6 +728,7 @@ class Azure_Database {
         dbDelta($sql_email_logs);
         dbDelta($sql_activity_log);
         dbDelta($sql_calendar_mappings);
+        dbDelta($sql_calendar_series);
         dbDelta($sql_onedrive_files);
         dbDelta($sql_onedrive_sync_queue);
         dbDelta($sql_onedrive_tokens);
@@ -1457,6 +1499,7 @@ class Azure_Database {
             'email_logs' => $wpdb->prefix . 'azure_email_logs',
             'activity_log' => $wpdb->prefix . 'azure_activity_log',
             'calendar_mappings' => $wpdb->prefix . 'azure_calendar_mappings',
+            'calendar_series' => $wpdb->prefix . 'azure_calendar_series',
             'onedrive_files' => $wpdb->prefix . 'azure_onedrive_files',
             'onedrive_sync_queue' => $wpdb->prefix . 'azure_onedrive_sync_queue',
             'onedrive_tokens' => $wpdb->prefix . 'azure_onedrive_tokens',

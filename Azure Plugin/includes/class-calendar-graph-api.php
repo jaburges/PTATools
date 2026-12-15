@@ -307,7 +307,7 @@ class Azure_Calendar_GraphAPI {
                 'endDateTime'   => $end_date,
                 '$top'          => min($max_events, self::EVENTS_PAGE_SIZE),
                 '$orderby'      => 'start/dateTime',
-                '$select'       => 'id,subject,start,end,location,attendees,body,isAllDay,showAs,sensitivity,categories,isCancelled,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,onlineMeetingProvider,webLink,seriesMasterId,type,iCalUId',
+                '$select'       => 'id,subject,start,end,location,attendees,body,isAllDay,showAs,sensitivity,categories,isCancelled,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,onlineMeetingProvider,webLink,seriesMasterId,type,iCalUId,originalStart',
             );
             
             // Use /users/{mailbox}/calendars/ for shared mailbox, otherwise /me/calendars/
@@ -348,6 +348,7 @@ class Azure_Calendar_GraphAPI {
             // whole fetch: a partial list would look like deletions to the
             // sync engine's prune step.
             $events    = array();
+            $expected_count = null;
             $page_url  = $api_url;
             $page      = 0;
             $max_pages = max(1, (int) self::filter('azure_calendar_graph_max_pages', 20));
@@ -357,8 +358,20 @@ class Azure_Calendar_GraphAPI {
                 if ($data === null) {
                     return array();
                 }
+                if (array_key_exists('@odata.count', $data)) {
+                    $count = $data['@odata.count'];
+                    if (!is_int($count) || $count < 0 || ($expected_count !== null && $expected_count !== $count)) {
+                        $this->last_fetch_error = 'Graph returned an inconsistent calendar count';
+                        return array();
+                    }
+                    $expected_count = $count;
+                }
                 foreach ($data['value'] as $raw_event) {
-                    $events[] = $raw_event;
+                    if (isset($events[$raw_event['id']])) {
+                        $this->last_fetch_error = 'Graph returned a duplicate calendar event; snapshot incomplete';
+                        return array();
+                    }
+                    $events[$raw_event['id']] = $raw_event;
                 }
                 $next = (isset($data['@odata.nextLink']) && is_string($data['@odata.nextLink'])) ? $data['@odata.nextLink'] : '';
                 if ($next === '') {
@@ -370,6 +383,10 @@ class Azure_Calendar_GraphAPI {
                     break;
                 }
                 $page_url = $next;
+            }
+            if (!$this->last_fetch_truncated && $expected_count !== null && count($events) !== $expected_count) {
+                $this->last_fetch_error = 'Graph returned an incomplete calendar';
+                return array();
             }
             if (count($events) > $max_events) {
                 $events = array_slice($events, 0, $max_events);
@@ -505,7 +522,7 @@ class Azure_Calendar_GraphAPI {
             }
         }
         foreach ($page->value as $row) {
-            if (!is_object($row) || !is_string($row->id ?? null) || trim($row->id) === '') {
+            if (!is_object($row) || !is_string($row->id ?? null) || empty($row->id) || preg_match('/\s/', $row->id)) {
                 return false;
             }
             if (isset($row->isCancelled) && !is_bool($row->isCancelled)) {
@@ -717,7 +734,7 @@ class Azure_Calendar_GraphAPI {
     /**
      * Process events for frontend consumption
      */
-    private function process_events($events) {
+    public function process_events($events) {
         $processed = array();
 
         foreach ($events as $event) {
@@ -753,6 +770,7 @@ class Azure_Calendar_GraphAPI {
                 'seriesMasterId'  => $event['seriesMasterId'] ?? '',
                 'type'            => $event['type'] ?? '',
                 'iCalUId'         => $event['iCalUId'] ?? '',
+                'originalStart'   => $event['originalStart'] ?? '',
             );
         }
 
@@ -874,7 +892,7 @@ class Azure_Calendar_GraphAPI {
      * Convert IANA timezone identifiers to Windows timezone names
      * Used when making requests to Microsoft Graph API with Prefer header
      */
-    private function convert_iana_to_windows_timezone($iana_tz) {
+    public function convert_iana_to_windows_timezone($iana_tz) {
         // IANA to Windows timezone mappings (reverse of the above)
         $timezone_map = array(
             // US Timezones
