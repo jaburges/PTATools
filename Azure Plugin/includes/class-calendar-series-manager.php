@@ -653,6 +653,7 @@ class Azure_Calendar_Series_Manager {
         if (is_wp_error($deleted)) {
             $notices[] = 'The series was created, but some excluded dates could not be removed from Outlook: ' . $deleted->get_error_message() . ' Save the series again to retry.';
             self::save_row($id, array('status' => 'needs_attention', 'last_error' => $deleted->get_error_message()));
+            return array('notices' => $notices);
         }
         $written = $this->materialize(self::get($id));
         if (is_wp_error($written)) {
@@ -766,11 +767,17 @@ class Azure_Calendar_Series_Manager {
         self::save_row($id, $row);
 
         $notices = array();
-        $to_delete = $regenerate ? array_merge($new['excluded_dates'], $respect_deleted) : $added;
+        // After a failed exclusion read, the saved form already includes those
+        // dates. Retry only exclusions the admin still requests on this save.
+        $to_delete = $old['status'] === 'needs_attention' ? $new['excluded_dates'] : $added;
+        if ($regenerate) {
+            $to_delete = array_merge($new['excluded_dates'], $respect_deleted);
+        }
         $deleted = $this->delete_dates(self::get($id), $to_delete);
         if (is_wp_error($deleted)) {
             $notices[] = 'Saved, but some dates could not be removed from Outlook: ' . $deleted->get_error_message() . ' Save again to retry.';
             self::save_row($id, array('status' => 'needs_attention', 'last_error' => $deleted->get_error_message()));
+            return array('id' => $id, 'notices' => $notices);
         }
 
         $written = $this->materialize(self::get($id), $readded);
@@ -878,9 +885,12 @@ class Azure_Calendar_Series_Manager {
         $state = $s['outlook_state'];
         unset($state['drift']);
         $state['deleted_dates'] = array();
-        $row['outlook_state'] = $state;
+        $new['outlook_state'] = $state;
+        $written = $this->materialize(array_merge($s, $new));
+        if (is_wp_error($written)) {
+            return $written;
+        }
         self::save_row($id, $row);
-        $this->materialize(self::get($id));
         $this->log('series_outlook_accepted', $id, array());
         return array('id' => (int) $id, 'notices' => array());
     }
@@ -938,13 +948,27 @@ class Azure_Calendar_Series_Manager {
      */
     private function list_instances(array $s, $range = null) {
         list($from, $until) = self::range_utc($range ?: $s);
-        return $this->graph->list_instances(
+        $instances = $this->graph->list_instances(
             $s['mailbox_email'],
             $s['series_master_id'],
             $from,
             $until,
             $this->windows_timezone($s['timezone'])
         );
+        if (is_wp_error($instances)) {
+            return $instances;
+        }
+        // Supported series have one scheduled slot per local date. Two IDs for
+        // one slot make both absence inference and exclusion DELETEs ambiguous.
+        $dates = array();
+        foreach ($instances as $instance) {
+            $date = self::occurrence_date($instance, $s['timezone']);
+            if ($date === '' || isset($dates[$date])) {
+                return new WP_Error('graph_instances', 'Outlook returned an invalid or duplicate occurrence date. Try again.');
+            }
+            $dates[$date] = true;
+        }
+        return $instances;
     }
 
     private static function wider_range(array $a, array $b) {
@@ -1034,10 +1058,10 @@ class Azure_Calendar_Series_Manager {
     /**
      * Read the series' occurrences from Outlook and write them to pta_event
      * posts. Posts of dates Outlook no longer has are trashed — but only
-     * after a complete, successful read.
+     * after a complete, successful read and successful occurrence writes.
      *
      * @param array    $s
-     * @param string[] $restore_dates Dates that were excluded before this edit; their trashed posts come back.
+     * @param string[] $restore_dates Re-included dates; only restore posts trashed by the corresponding exclusion.
      * @return array|WP_Error {dates[], posts, trashed}
      */
     public function materialize(array $s, array $restore_dates = array()) {
@@ -1051,21 +1075,33 @@ class Azure_Calendar_Series_Manager {
         $events = $this->graph_api->process_events($raw);
         $restore = array_flip($restore_dates);
         $categories = $s['category_name'] !== '' ? array($s['category_name']) : array();
+        $live = self::post_ids_for_series($s);
+        $trash = self::trashed_dates($s, $live);
         $seen = array();
         $occurrences = array();
         $dates = array();
         foreach ($events as $event) {
-            if (empty($event['id'])) {
-                continue;
-            }
-            if (empty($event['seriesMasterId'])) {
-                $event['seriesMasterId'] = $s['series_master_id'];
-            }
             $date = self::occurrence_date($event, $s['timezone']);
-            if (isset($restore[$date])) {
-                $this->restore_trashed_post($event);
+            if (empty($event['id']) || $date === '' || ($event['seriesMasterId'] ?? '') !== $s['series_master_id']) {
+                return new WP_Error('invalid_occurrence', 'An Outlook occurrence could not be processed. No posts were removed.');
             }
-            $post_id = $this->engine->upsert_occurrence($event, $s['outlook_calendar_id'], $categories, $s['mailbox_email'], $events);
+            // A schedule rewrite can change the Outlook ID. Do not publish a replacement
+            // for a manually trashed date, even when the ID no longer matches.
+            $post_id = $trash[$date] ?? 0;
+            if ($post_id && isset($restore[$date])
+                && get_post_meta($post_id, '_pta_series_exclusion', true) === self::exclusion_marker($s, $post_id, $date)) {
+                if (!wp_untrash_post($post_id)) {
+                    return new WP_Error('restore_failed', 'Could not restore the website occurrence for ' . $date . '.');
+                }
+                delete_post_meta($post_id, '_pta_series_exclusion');
+                $post_id = 0;
+            }
+            if (!$post_id) {
+                $post_id = $this->engine->upsert_occurrence($event, $s['outlook_calendar_id'], $categories, $s['mailbox_email'], $events);
+                if (!is_int($post_id) || $post_id <= 0) {
+                    return new WP_Error('occurrence_write_failed', 'Could not save the website occurrence for ' . $date . '. No posts were removed.');
+                }
+            }
             $seen[(string) $event['id']] = true;
             $dates[] = $date;
             $occurrences[(string) $event['id']] = array(
@@ -1077,13 +1113,17 @@ class Azure_Calendar_Series_Manager {
         }
 
         $trashed = 0;
-        foreach (self::post_ids_for_series($s) as $post_id) {
+        foreach ($live as $post_id) {
             $owner = (string) get_post_meta($post_id, '_outlook_event_id', true);
-            if ($owner !== '' && isset($seen[$owner])) {
+            if ($owner === '' || isset($seen[$owner])) {
                 continue;
             }
+            $date = self::post_local_date($post_id, $s['timezone']);
             if (wp_trash_post($post_id)) {
                 $trashed++;
+                if (in_array($date, $s['excluded_dates'], true) && get_post_status($post_id) === 'trash') {
+                    update_post_meta($post_id, '_pta_series_exclusion', self::exclusion_marker($s, $post_id, $date));
+                }
             }
         }
 
@@ -1096,34 +1136,34 @@ class Azure_Calendar_Series_Manager {
         return array('dates' => $dates, 'posts' => count($occurrences), 'trashed' => $trashed);
     }
 
-    private function restore_trashed_post(array $event) {
+    /** Bind permission to restore to this exclusion and this trip to the trash. */
+    private static function exclusion_marker(array $s, $post_id, $date) {
+        return $s['id'] . '|' . $date . '|' . get_post_meta($post_id, '_wp_trash_meta_time', true);
+    }
+
+    private static function trashed_dates(array $s, array $live) {
         $ids = get_posts(array(
             'post_type'      => 'pta_event',
             'post_status'    => 'trash',
-            'posts_per_page' => 1,
+            'posts_per_page' => -1,
             'fields'         => 'ids',
             'no_found_rows'  => true,
-            'meta_key'       => '_outlook_event_id',
-            'meta_value'     => (string) $event['id'],
+            'meta_key'       => '_outlook_series_master_id',
+            'meta_value'     => $s['series_master_id'],
         ));
-        if (empty($ids)) {
-            $key = Azure_Calendar_Sync_Engine::occurrence_key($event);
-            if ($key === '') {
-                return;
-            }
-            $ids = get_posts(array(
-                'post_type'      => 'pta_event',
-                'post_status'    => 'trash',
-                'posts_per_page' => 1,
-                'fields'         => 'ids',
-                'no_found_rows'  => true,
-                'meta_key'       => '_pta_occurrence_key',
-                'meta_value'     => $key,
-            ));
-        }
+        $trash = array();
         foreach ((array) $ids as $post_id) {
-            wp_untrash_post((int) $post_id);
+            if (get_post_meta($post_id, '_outlook_calendar_id', true) === $s['outlook_calendar_id']
+                && get_post_meta($post_id, '_outlook_series_master_id', true) === $s['series_master_id']) {
+                $trash[self::post_local_date($post_id, $s['timezone'])] = (int) $post_id;
+            }
         }
+        if ($trash) {
+            foreach ($live as $post_id) {
+                unset($trash[self::post_local_date($post_id, $s['timezone'])]);
+            }
+        }
+        return $trash;
     }
 
     /**

@@ -105,32 +105,91 @@ class Azure_Calendar_Series_Graph {
      * @return array|WP_Error Raw Graph events.
      */
     public function list_instances($mailbox, $master_id, $start, $end, $windows_timezone = '') {
-        $url = self::GRAPH . '/users/' . self::user_segment($mailbox) . '/events/' . rawurlencode($master_id) . '/instances?'
-            . http_build_query(array(
-                'startDateTime' => $start,
-                'endDateTime'   => $end,
-                '$select'       => self::INSTANCE_SELECT,
-                '$top'          => 200,
-            ));
+        $endpoint = self::GRAPH . '/users/' . self::user_segment($mailbox) . '/events/' . rawurlencode($master_id) . '/instances';
+        $url = $endpoint . '?' . http_build_query(array(
+            'startDateTime' => $start,
+            'endDateTime'   => $end,
+            '$select'       => self::INSTANCE_SELECT,
+            '$top'          => 200,
+        ));
         $all = array();
-        $pages = 0;
-        while ($url !== '' && $pages < 25) {
-            $pages++;
-            $page = $this->request('GET', $url, null, array(200), $windows_timezone);
+        $visited = array();
+        $expected = null;
+        do {
+            if (isset($visited[$url]) || count($visited) >= 25) {
+                return new WP_Error('graph_paging', 'Outlook repeated a page or exceeded the 25-page limit for occurrences.');
+            }
+            $visited[$url] = true;
+            $page = $this->request('GET', $url, null, array(200), $windows_timezone, array(), true);
             if (is_wp_error($page)) {
+                // A lost continuation is not evidence that the master was deleted.
+                if (count($visited) > 1 && $page->get_error_code() === 'graph_not_found') {
+                    return new WP_Error('graph_paging', 'Outlook could not retrieve the next page of occurrences. Try again.');
+                }
                 return $page;
             }
-            foreach ((array) ($page['value'] ?? array()) as $row) {
-                if (is_array($row)) {
-                    $all[] = $row;
+            if (array_key_exists('@odata.count', $page)) {
+                $count = $page['@odata.count'];
+                if (!is_int($count) || $count < 0 || ($expected !== null && $expected !== $count)) {
+                    return new WP_Error('graph_paging', 'Outlook returned an invalid occurrence count.');
                 }
+                $expected = $count;
             }
-            $url = (string) ($page['@odata.nextLink'] ?? '');
+            foreach ($page['value'] as $row) {
+                if (!self::valid_instance($row, $master_id) || isset($all[$row['id']])) {
+                    return new WP_Error('graph_instances', 'Outlook returned an incomplete or duplicate occurrence. Try again.');
+                }
+                $all[$row['id']] = $row;
+            }
+            if (!array_key_exists('@odata.nextLink', $page)) {
+                break;
+            }
+            $url = $page['@odata.nextLink'];
+            // The continuation query is opaque. Only send the token to the same Graph collection.
+            if (!is_string($url) || strpos($url, self::GRAPH . '/') !== 0 || preg_match('/[\s\x00-\x1f#\\\\]|%(?![0-9a-f]{2})/i', $url)
+                || !filter_var($url, FILTER_VALIDATE_URL) || !parse_url($url, PHP_URL_QUERY)
+                || rawurldecode(explode('?', $url, 2)[0]) !== rawurldecode($endpoint)) {
+                return new WP_Error('graph_paging', 'Outlook returned an invalid next page of occurrences.');
+            }
+        } while (true);
+        if ($expected !== null && count($all) !== $expected) {
+            return new WP_Error('graph_paging', 'Outlook did not return the expected number of occurrences.');
         }
-        if ($url !== '') {
-            return new WP_Error('graph_paging', 'Outlook returned more occurrences than the plugin will page through (5,000).');
+        return array_values($all);
+    }
+
+    /** Validate identity and scheduling data before any caller can infer missing dates. */
+    private static function valid_instance($row, $master_id) {
+        if (!is_array($row) || empty($row['id']) || !is_string($row['id'])
+            || preg_match('/[\s\x00-\x1f\x7f]/u', $row['id']) || $row['id'] === $master_id
+            || ($row['seriesMasterId'] ?? null) !== $master_id
+            || !in_array($row['type'] ?? null, array('occurrence', 'exception'), true)
+            || !is_bool($row['isCancelled'] ?? null) || !is_bool($row['isAllDay'] ?? null)
+            || !is_string($row['iCalUId'] ?? null) || trim($row['iCalUId']) === ''
+            || !is_string($row['subject'] ?? null)
+            || (isset($row['body']) && (!is_array($row['body']) || !is_string($row['body']['content'] ?? '')))
+            || (isset($row['location']) && (!is_array($row['location']) || !is_string($row['location']['displayName'] ?? '')))
+            || !self::valid_timestamp($row['originalStart'] ?? null, true)) {
+            return false;
         }
-        return $all;
+        foreach (array('start', 'end') as $field) {
+            $time = $row[$field] ?? null;
+            if (!is_array($time) || !self::valid_timestamp($time['dateTime'] ?? null)
+                || !is_string($time['timeZone'] ?? null) || trim($time['timeZone']) === '') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function valid_timestamp($value, $require_offset = false) {
+        // date_parse alone also accepts relative expressions and normalizes impossible dates.
+        if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(Z|[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)?$/D', $value, $parts)
+            || ($require_offset && empty($parts[1]))) {
+            return false;
+        }
+        $date = date_parse($value);
+        return !$date['error_count'] && !$date['warning_count'];
     }
 
     /**
@@ -229,9 +288,10 @@ class Azure_Calendar_Series_Graph {
      * @param int[]      $ok_codes
      * @param string     $windows_timezone Windows time zone for Prefer: outlook.timezone.
      * @param string[]   $prefer           Extra Prefer header values.
+     * @param bool       $instance_page    Require a Graph collection before decoding to arrays.
      * @return array|WP_Error Decoded body ([] when empty).
      */
-    private function request($method, $url, $body, array $ok_codes, $windows_timezone = '', array $prefer = array()) {
+    private function request($method, $url, $body, array $ok_codes, $windows_timezone = '', array $prefer = array(), $instance_page = false) {
         $token = $this->token();
         if (is_wp_error($token)) {
             return $token;
@@ -261,7 +321,16 @@ class Azure_Calendar_Series_Graph {
         }
 
         $code = (int) wp_remote_retrieve_response_code($response);
-        $raw  = (string) wp_remote_retrieve_body($response);
+        $raw = wp_remote_retrieve_body($response);
+        $raw = is_string($raw) ? $raw : '';
+        if ($instance_page && $code === 200) {
+            // Associative decoding turns both {} and [] into an empty PHP array.
+            $page = json_decode($raw);
+            if (!is_object($page) || !is_array($page->value ?? null) || property_exists($page, 'error')) {
+                return new WP_Error('graph_instances', 'Outlook returned an unreadable or incomplete page of occurrences. Try again.');
+            }
+            unset($page);
+        }
         $data = $raw !== '' ? json_decode($raw, true) : array();
         if (!is_array($data)) {
             $data = array();
