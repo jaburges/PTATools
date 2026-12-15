@@ -123,6 +123,11 @@ A comprehensive code review has been completed:
 - Automated scheduled sync
 - Per-mapping sync schedules
 
+### **🔁 Calendar Series**
+- Create recurring series in WordPress and write them straight into a shared mailbox calendar, so nobody has to accept invites
+- Excluded dates, Outlook-side change detection, volunteer sheets kept attached
+- See [docs/calendar-recurring-series.md](docs/calendar-recurring-series.md) for the design and the Entra / Exchange permission checklist
+
 ### **📧 Email**
 - Send emails via Microsoft Graph API
 - Multiple authentication methods
