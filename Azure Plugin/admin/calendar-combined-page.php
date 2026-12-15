@@ -1,7 +1,7 @@
 <?php
 /**
  * Combined Calendar Module Page
- * Tabs: Config | Calendar Embed | Calendar Sync | Upcoming Events | Volunteer Sign Up
+ * Tabs: Config | Calendar Embed | Calendar Sync | Series | Upcoming Events | Volunteer Sign Up
  *
  * Config tab landed here in v3.115. It's the new home for M365 sign-in,
  * Azure App credentials (override or read-only inheritance), and the
@@ -30,7 +30,7 @@ if ($requested === 'config' || (isset($_GET['auth']) && $_GET['auth'] === 'succe
     exit;
 }
 
-$valid_tabs = array('embed', 'sync', 'upcoming', 'printed');
+$valid_tabs = array('embed', 'sync', 'series', 'upcoming', 'printed');
 $active_tab = in_array($requested, $valid_tabs, true) ? $requested : 'embed';
 
 $GLOBALS['azure_tab_mode'] = true;
@@ -47,6 +47,12 @@ $GLOBALS['azure_tab_mode'] = true;
            class="azure-tab-link <?php echo $active_tab === 'sync' ? 'active' : ''; ?>">
             <span class="dashicons dashicons-update"></span> <?php esc_html_e('Sync', 'azure-plugin'); ?>
         </a>
+        <?php if (current_user_can('manage_options')): ?>
+        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=series')); ?>"
+           class="azure-tab-link <?php echo $active_tab === 'series' ? 'active' : ''; ?>">
+            <span class="dashicons dashicons-backup"></span> <?php esc_html_e('Series', 'azure-plugin'); ?>
+        </a>
+        <?php endif; ?>
         <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=upcoming')); ?>"
            class="azure-tab-link <?php echo $active_tab === 'upcoming' ? 'active' : ''; ?>">
             <span class="dashicons dashicons-clock"></span> <?php esc_html_e('Upcoming Events', 'azure-plugin'); ?>
@@ -61,6 +67,9 @@ $GLOBALS['azure_tab_mode'] = true;
     switch ($active_tab) {
         case 'sync':
             include AZURE_PLUGIN_PATH . 'admin/calendar-sync-page.php';
+            break;
+        case 'series':
+            include AZURE_PLUGIN_PATH . 'admin/calendar-series-page.php';
             break;
         case 'upcoming':
             include AZURE_PLUGIN_PATH . 'admin/upcoming-page.php';

@@ -155,8 +155,9 @@ Add these **Microsoft Graph** permissions based on modules you'll use:
 |------------|------|--------------|
 | `User.Read` | Delegated | SSO (basic) |
 | `User.Read.All` | Application | SSO (user sync) |
-| `Calendars.Read` | Delegated + Application | Calendar Embed, Calendar Sync |
-| `Calendars.ReadWrite` | Delegated + Application | Calendar Sync (two-way) |
+| `Calendars.Read` | Delegated | Calendar Embed, Calendar Sync |
+| `Calendars.ReadWrite` | Delegated | Calendar Sync (two-way) |
+| `Calendars.ReadWrite` | Application, scoped to the series mailboxes ([how](../docs/calendar-recurring-series.md#microsoft-graph-permissions)) | Calendar Series |
 | `Mail.Send` | Delegated + Application | Email module |
 | `Group.Read.All` | Application | PTA Groups sync |
 | `Group.ReadWrite.All` | Application | PTA Groups sync (write) |
@@ -243,6 +244,16 @@ Dependencies: None (uses the plugin's own pta_event CPT)
 - Recurring event support
 - No third-party plugin dependency \u2014 the legacy The Events Calendar
   integration was retired in v3.97
+
+### Calendar Series
+```
+Location: Azure Plugin → Calendar → Series (administrators only)
+Credentials: App-only Graph token; Calendars.ReadWrite application permission, scoped to the target mailboxes
+```
+- Create, edit and delete weekly or monthly series in WordPress; the plugin writes them into a mapped mailbox calendar (organizer-owned, no invitation to accept)
+- Excluded dates are deleted as occurrences in Outlook
+- Occurrence posts and volunteer sheets stay attached through edits; pull sync never duplicates them
+- Outlook-side changes are flagged, not lost. Design, conflict rules and the permission checklist: [docs/calendar-recurring-series.md](../docs/calendar-recurring-series.md)
 
 ### Email via Graph API
 ```
