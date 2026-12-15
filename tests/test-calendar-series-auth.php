@@ -224,6 +224,36 @@ Azure_Calendar_Series_Auth::set_mode('something-else');
 $t->equals('delegated', Azure_Calendar_Series_Auth::mode(), 'anything else falls back to delegated');
 
 // ---------------------------------------------------------------------
+// One sign-in for everything: calendar sync, discovery and embeds
+// ---------------------------------------------------------------------
+auth_reset();
+$t->check(!Azure_Calendar_Series_Auth::is_ready(), 'nothing is ready before anyone connects');
+$t->equals('delegated_not_connected', ($e = Azure_Calendar_Series_Auth::graph_token()) instanceof WP_Error ? $e->get_error_code() : '', 'calendar reads have no token until the shared sign-in is connected');
+connect_jamie();
+$t->check(Azure_Calendar_Series_Auth::is_ready(), 'connecting makes calendar reads ready');
+$t->equals('AT-ONE-secret', Azure_Calendar_Series_Auth::graph_token(), 'calendar reads use the shared delegated token');
+Azure_Calendar_Series_Auth::set_mode('app');
+WP_Shim::$http_responses = array();
+WP_Shim::$transients = array();
+WP_Shim::on_request('oauth2/v2.0/token', 200, array('access_token' => 'APP-ONLY', 'expires_in' => 3599));
+$t->check(Azure_Calendar_Series_Auth::is_ready(), 'app-only mode is ready without a connected account');
+$t->equals('APP-ONLY', Azure_Calendar_Series_Auth::graph_token(), 'and calendar reads use the app-only token');
+Azure_Calendar_Series_Auth::set_mode('delegated');
+(new Azure_Calendar_Series_Auth())->mark_needs_reconnect('invalid_grant');
+$t->check(!Azure_Calendar_Series_Auth::is_ready(), 'a revoked sign-in is not ready');
+
+$graph_src = file_get_contents(AZURE_PLUGIN_PATH . 'includes/class-calendar-graph-api.php');
+$t->check(strpos($graph_src, 'get_user_access_token') === false && strpos($graph_src, '->get_access_token(') === false, 'no calendar Graph call uses the retired per-user sign-in');
+foreach (array('includes/class-calendar-sync-engine.php', 'includes/class-calendar-sync-ajax.php') as $file) {
+    $src = file_get_contents(AZURE_PLUGIN_PATH . $file);
+    $t->check(strpos($src, 'empty($user_email)') === false, basename($file) . ' no longer requires the old Calendar Config account');
+}
+foreach (array('admin/calendar-sync-page.php', 'admin/calendar-page.php') as $file) {
+    $src = file_get_contents(AZURE_PLUGIN_PATH . $file);
+    $t->check(strpos($src, 'has_valid_user_token') === false && strpos($src, 'Azure_Calendar_Series_Auth::is_ready()') !== false, basename($file) . ' checks the shared sign-in');
+}
+
+// ---------------------------------------------------------------------
 // Series writes in delegated mode
 // ---------------------------------------------------------------------
 $world = series_world();

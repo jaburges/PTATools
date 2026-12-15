@@ -342,19 +342,28 @@ class Azure_Calendar_Series_Admin {
             return;
         }
         $conn = Azure_Calendar_Series_Auth::connection();
-        if ($conn['status'] !== 'needs_reconnect') {
+        if ($conn['status'] === 'connected') {
             return;
         }
-        echo '<div class="notice notice-error"><p><strong>' . esc_html__('Calendar series: Microsoft sign-in needs reconnecting.', 'azure-plugin') . '</strong> ';
-        echo esc_html(sprintf(
-            __('The sign-in for %1$s expired or was revoked (%2$s). Series cannot be saved to Outlook until an administrator reconnects.', 'azure-plugin'),
-            $conn['account'] !== '' ? $conn['account'] : __('the connected account', 'azure-plugin'),
-            $conn['last_error'] !== '' ? $conn['last_error'] : __('no reason given', 'azure-plugin')
-        ));
+        if ($conn['status'] === 'needs_reconnect') {
+            echo '<div class="notice notice-error"><p><strong>' . esc_html__('Calendar: Microsoft sign-in needs reconnecting.', 'azure-plugin') . '</strong> ';
+            echo esc_html(sprintf(
+                __('The sign-in for %1$s expired or was revoked (%2$s). Calendar sync and series are paused until an administrator reconnects; nothing is deleted meanwhile.', 'azure-plugin'),
+                $conn['account'] !== '' ? $conn['account'] : __('the connected account', 'azure-plugin'),
+                $conn['last_error'] !== '' ? $conn['last_error'] : __('no reason given', 'azure-plugin')
+            ));
+        } else {
+            $mappings = class_exists('Azure_Calendar_Mapping_Manager') ? (new Azure_Calendar_Mapping_Manager())->get_enabled_calendars() : array();
+            if (empty($mappings)) {
+                return;
+            }
+            echo '<div class="notice notice-warning"><p><strong>' . esc_html__('Calendar: connect the shared Microsoft sign-in.', 'azure-plugin') . '</strong> ';
+            echo esc_html__('Calendar sync, embeds and series now use one shared sign-in instead of the old per-user Calendar Config sign-in. Sync is paused until an administrator connects it; nothing is deleted meanwhile.', 'azure-plugin');
+        }
         echo '</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin:0 0 8px;">';
         echo '<input type="hidden" name="action" value="azure_calendar_series_connect">';
         wp_nonce_field('azure_calendar_series_connect');
-        echo '<button type="submit" class="button button-primary">' . esc_html__('Reconnect', 'azure-plugin') . '</button></form></div>';
+        echo '<button type="submit" class="button button-primary">' . esc_html($conn['status'] === 'needs_reconnect' ? __('Reconnect', 'azure-plugin') : __('Connect', 'azure-plugin')) . '</button></form></div>';
     }
 
     /**

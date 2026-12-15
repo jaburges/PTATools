@@ -12,6 +12,14 @@ class Azure_Calendar_GraphAPI {
     private $auth;
     private $cache_duration;
 
+    /**
+     * Where read tokens come from: callable returning string|WP_Error.
+     * Defaults to the one shared Microsoft sign-in (Calendar → Series).
+     *
+     * @var callable|null
+     */
+    private $token_provider = null;
+
     /** @var string|null Reason the last get_calendar_events() call failed. */
     private $last_fetch_error = null;
 
@@ -55,16 +63,8 @@ class Azure_Calendar_GraphAPI {
             }
         }
         
-        // Get access token for specific user or default
-        if ($user_email) {
-            $access_token = $this->auth->get_user_access_token($user_email);
-        } else {
-            $access_token = $this->auth->get_access_token();
-        }
-        
+        $access_token = $this->shared_token();
         if (!$access_token) {
-            $user_context = $user_email ? " for user {$user_email}" : '';
-            Azure_Logger::error("Calendar API: No access token available{$user_context}");
             return array();
         }
         
@@ -146,11 +146,8 @@ class Azure_Calendar_GraphAPI {
             }
         }
         
-        // Get access token for the AUTHENTICATED USER (who has delegated access)
-        $access_token = $this->auth->get_user_access_token($authenticated_user_email);
-        
+        $access_token = $this->shared_token();
         if (!$access_token) {
-            Azure_Logger::error("Calendar API: No access token available for user {$authenticated_user_email}");
             return array();
         }
         
@@ -281,17 +278,9 @@ class Azure_Calendar_GraphAPI {
             }
         }
         
-        // Get access token for specific user or default
-        if ($user_email) {
-            $access_token = $this->auth->get_user_access_token($user_email);
-        } else {
-            $access_token = $this->auth->get_access_token();
-        }
-        
+        $access_token = $this->shared_token();
         if (!$access_token) {
-            $user_context = $user_email ? " for user {$user_email}" : '';
-            Azure_Logger::error("Calendar API: No access token available for events{$user_context}");
-            $this->last_fetch_error = 'No access token available' . $user_context;
+            $this->last_fetch_error = 'No access token: ' . $this->last_token_error;
             return array();
         }
         
@@ -415,6 +404,55 @@ class Azure_Calendar_GraphAPI {
             $this->last_fetch_error = $e->getMessage();
             return array();
         }
+    }
+
+    /** @var string|null Why shared_token() last failed. */
+    private $last_token_error = null;
+
+    /**
+     * Access token for every calendar call (sync, calendar discovery, embed,
+     * the legacy event AJAX): the one shared Microsoft sign-in an
+     * administrator connects on Calendar → Series, delegated by default or
+     * app-only when that mode is chosen. The older per-user Calendar Config
+     * sign-in is no longer used for calendar reads.
+     *
+     * @return string|false
+     */
+    private function shared_token() {
+        $this->last_token_error = null;
+        $provider = $this->token_provider;
+        if ($provider === null) {
+            self::load_shared_signin();
+            $provider = class_exists('Azure_Calendar_Series_Auth') ? array('Azure_Calendar_Series_Auth', 'graph_token') : null;
+        }
+        $token = $provider ? call_user_func($provider) : new WP_Error('no_signin', 'The shared Microsoft sign-in is not available.');
+        if (is_wp_error($token) || !is_string($token) || $token === '') {
+            $this->last_token_error = is_wp_error($token) ? $token->get_error_message() : 'No token returned.';
+            Azure_Logger::error('Calendar API: no Microsoft token - ' . $this->last_token_error, 'Calendar');
+            return false;
+        }
+        return $token;
+    }
+
+    /**
+     * The shared sign-in classes load with the admin side of the calendar
+     * module; front-end embeds need them too.
+     */
+    private static function load_shared_signin() {
+        foreach (array('class-token-crypto.php', 'class-calendar-auth.php', 'class-calendar-series-auth.php') as $file) {
+            if (file_exists(__DIR__ . '/' . $file)) {
+                require_once __DIR__ . '/' . $file;
+            }
+        }
+    }
+
+    /**
+     * Why the last calendar call had no token, if it failed.
+     *
+     * @return string|null
+     */
+    public function get_last_token_error() {
+        return $this->last_token_error;
     }
 
     /**
@@ -561,7 +599,7 @@ class Azure_Calendar_GraphAPI {
             return false;
         }
         
-        $access_token = $this->auth->get_access_token();
+        $access_token = $this->shared_token();
         
         if (!$access_token) {
             Azure_Logger::error('Calendar API: No access token available for creating event');
@@ -615,7 +653,7 @@ class Azure_Calendar_GraphAPI {
             return false;
         }
         
-        $access_token = $this->auth->get_access_token();
+        $access_token = $this->shared_token();
         
         if (!$access_token) {
             Azure_Logger::error('Calendar API: No access token available for updating event');
@@ -670,7 +708,7 @@ class Azure_Calendar_GraphAPI {
             return false;
         }
         
-        $access_token = $this->auth->get_access_token();
+        $access_token = $this->shared_token();
         
         if (!$access_token) {
             Azure_Logger::error('Calendar API: No access token available for deleting event');

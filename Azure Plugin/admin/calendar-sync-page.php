@@ -30,15 +30,8 @@ $calendar_mailboxes    = class_exists('Azure_Calendar_Connections')
     ? Azure_Calendar_Connections::mailboxes()
     : array_filter(array((string) ($settings['calendar_embed_mailbox_email'] ?? '')));
 $calendar_mailbox      = $calendar_mailboxes[0] ?? '';
-$calendar_authenticated = false;
-if (!empty($calendar_user_email) && class_exists('Azure_Calendar_Auth')) {
-    try {
-        $auth_check = new Azure_Calendar_Auth();
-        $calendar_authenticated = (bool) $auth_check->has_valid_user_token($calendar_user_email);
-    } catch (\Throwable $e) {
-        $calendar_authenticated = false;
-    }
-}
+// Sync reads through the one shared sign-in (Calendar → Series).
+$calendar_authenticated = class_exists('Azure_Calendar_Series_Auth') && Azure_Calendar_Series_Auth::is_ready() && !empty($calendar_mailboxes);
 
 $mapping_manager  = class_exists('Azure_Calendar_Mapping_Manager') ? new Azure_Calendar_Mapping_Manager() : null;
 $calendar_mappings = $mapping_manager ? $mapping_manager->get_all_mappings() : array();
@@ -168,10 +161,13 @@ $frequency_labels = array(
     <?php if (!$calendar_authenticated): ?>
         <div class="notice notice-warning inline" style="padding:14px 16px;">
             <p>
-                <strong><?php esc_html_e('Calendar sign-in required.', 'azure-plugin'); ?></strong><br>
-                <?php esc_html_e('Calendar Sync needs an authenticated M365 account and at least one shared mailbox configured on the Config tab.', 'azure-plugin'); ?>
-                <a class="button button-primary" style="margin-left:8px;" href="<?php echo esc_url($config_url); ?>">
-                    <?php esc_html_e('Open Calendar Config', 'azure-plugin'); ?>
+                <strong><?php esc_html_e('Microsoft sign-in required.', 'azure-plugin'); ?></strong><br>
+                <?php esc_html_e('Calendar Sync reads through the one shared Microsoft sign-in (connected by an administrator on Calendar → Series) and needs at least one shared mailbox on the Config tab. Scheduled syncs are paused until both are in place; nothing is deleted meanwhile.', 'azure-plugin'); ?>
+                <a class="button button-primary" style="margin-left:8px;" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=series')); ?>">
+                    <?php esc_html_e('Open Calendar → Series', 'azure-plugin'); ?>
+                </a>
+                <a class="button" style="margin-left:4px;" href="<?php echo esc_url($config_url); ?>">
+                    <?php esc_html_e('Shared mailboxes', 'azure-plugin'); ?>
                 </a>
             </p>
         </div>

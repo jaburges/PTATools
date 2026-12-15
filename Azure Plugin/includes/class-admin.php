@@ -2402,10 +2402,8 @@ class Azure_Admin {
             ? Azure_Calendar_Connections::normalize_mailboxes($mailbox_raw)
             : array_filter(array(sanitize_email((string) $mailbox_raw)));
         
-        if (empty($user_email)) {
-            wp_send_json_error('Your M365 account email is required');
-        }
-        
+        // The account is no longer needed: calendar reads use the shared
+        // sign-in connected on Calendar → Series.
         if (empty($mailboxes)) {
             wp_send_json_error('At least one shared mailbox email is required');
         }

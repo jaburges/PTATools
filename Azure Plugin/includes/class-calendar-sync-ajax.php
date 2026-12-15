@@ -85,10 +85,6 @@ class Azure_Calendar_Sync_Ajax {
             ? Azure_Calendar_Connections::mailboxes()
             : array();
 
-        if (empty($user_email)) {
-            wp_send_json_error('M365 user email not configured on the Config page.');
-            return;
-        }
         if (empty($mailboxes)) {
             wp_send_json_error('Shared mailbox email not configured on the Config page.');
             return;
@@ -459,7 +455,7 @@ class Azure_Calendar_Sync_Ajax {
         $user_email    = class_exists('Azure_Calendar_Connections') ? Azure_Calendar_Connections::user_email() : '';
         $mailbox_email = class_exists('Azure_Calendar_Connections') ? Azure_Calendar_Connections::primary_mailbox() : '';
 
-        if (empty($user_email) || empty($mailbox_email)) {
+        if (empty($mailbox_email)) {
             return new WP_Error('azure_calendar_sync_not_configured', 'Calendar mailbox is not configured on the Config page.');
         }
 

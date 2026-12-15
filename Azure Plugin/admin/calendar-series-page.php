@@ -95,9 +95,9 @@ $connection  = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Serie
 </div>
 <?php else: ?>
 <div class="azure-card">
-    <h2><?php esc_html_e('Microsoft connection for series', 'azure-plugin'); ?></h2>
+    <h2><?php esc_html_e('Microsoft connection for the Calendar module', 'azure-plugin'); ?></h2>
     <?php if ($series_mode === 'delegated'): ?>
-        <p><?php esc_html_e('Series are written as the Microsoft account connected here (delegated). Connect the mailbox owner or a delegate who can edit the target mailbox calendars, for example the person who manages a shared calendar mailbox.', 'azure-plugin'); ?></p>
+        <p><?php esc_html_e('Calendar sync, calendar embeds and recurring series all use the Microsoft account connected here (delegated). Connect the mailbox owner or a delegate who can read and edit the mapped mailbox calendars, for example the person who manages the shared calendar mailboxes.', 'azure-plugin'); ?></p>
         <?php if ($connection['status'] === 'connected'): ?>
             <p><span style="color:#1f6e2a;font-weight:600;"><?php esc_html_e('Connected', 'azure-plugin'); ?></span>
                 <?php echo esc_html(sprintf(__('as %1$s since %2$s', 'azure-plugin'), $connection['account'] !== '' ? $connection['account'] : __('(unknown account)', 'azure-plugin'), $connection['connected_at'])); ?>
@@ -129,7 +129,7 @@ $connection  = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Serie
                 : __('Tokens are encrypted with PTA_TOOLS_TOKEN_KEY.', 'azure-plugin')); ?>
         </p>
     <?php else: ?>
-        <p><?php esc_html_e('Series are written with the app registration\'s app-only token. It needs the Calendars.ReadWrite application permission, scoped to the target mailboxes.', 'azure-plugin'); ?></p>
+        <p><?php esc_html_e('Calendar sync, embeds and series use the app registration\'s app-only token. It needs the Calendars.ReadWrite application permission, scoped to the mapped mailboxes.', 'azure-plugin'); ?></p>
     <?php endif; ?>
     <form method="post" action="<?php echo esc_url($action_url); ?>" style="margin-top:8px;">
         <input type="hidden" name="action" value="azure_calendar_series_mode">
@@ -141,7 +141,7 @@ $connection  = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Serie
         </select>
         <button type="submit" class="button"><?php esc_html_e('Save mode', 'azure-plugin'); ?></button>
     </form>
-    <p class="description"><?php esc_html_e('Everyone who manages series, including Event Managers and AI assistants, saves through this one sign-in; nobody else needs their own Microsoft access or sees the tokens. Which calendars AI assistants may change is set per calendar under Calendar → Sync (Allow MCP control).', 'azure-plugin'); ?></p>
+    <p class="description"><?php esc_html_e('This is the only Microsoft sign-in the Calendar module uses: sync, embeds, the Series tab, Event Managers and AI assistants all go through it, so nobody else needs their own Microsoft access or sees the tokens. Which calendars AI assistants may change is set per calendar under Calendar → Sync (Allow MCP control).', 'azure-plugin'); ?></p>
 </div>
 <?php endif; ?>
 
