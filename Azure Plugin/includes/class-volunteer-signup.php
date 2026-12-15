@@ -59,7 +59,7 @@ class Azure_Volunteer_Signup {
         add_action('admin_post_azure_volunteer_export', array($this, 'handle_export_csv'));
 
         add_action('wp_trash_post', array($this, 'on_event_trashed'));
-        add_action('before_delete_post', array($this, 'on_event_trashed'));
+        add_action('before_delete_post', array($this, 'on_event_deleted'));
         add_action('untrashed_post', array($this, 'on_event_untrashed'));
 
         // Frontend AJAX (logged-in users)
@@ -840,16 +840,115 @@ class Azure_Volunteer_Signup {
     }
 
     /**
-     * A deleted event takes its sign-up sheets with it. An event that is
-     * only changed keeps them. Series templates are not tied to one event
-     * and stay.
+     * Post meta on a trashed pta_event: sheet id => status before the sheet
+     * was moved to the trash with it, so restoring the event restores them.
+     */
+    const TRASHED_SHEETS_META = '_pta_volunteer_trashed_sheets';
+
+    /**
+     * A trashed event moves its sign-up sheets to the trash with it, and
+     * restoring the event brings them back with their sign-ups. An event
+     * that is only changed keeps them. Series templates are not tied to
+     * one event and stay.
      */
     public function on_event_trashed($post_id) {
         $post_id = (int) $post_id;
         if (!$post_id || !function_exists('get_post_type') || get_post_type($post_id) !== 'pta_event') {
             return;
         }
+        self::trash_sheets_for_event($post_id);
+    }
+
+    /**
+     * A permanently deleted event takes its sign-up sheets with it.
+     */
+    public function on_event_deleted($post_id) {
+        $post_id = (int) $post_id;
+        if (!$post_id || !function_exists('get_post_type') || get_post_type($post_id) !== 'pta_event') {
+            return;
+        }
         self::delete_sheets_for_event($post_id);
+    }
+
+    /**
+     * Move an event's dated sheets to the trash (status `trashed`). Their
+     * activities and sign-ups stay, and the previous status of each is kept
+     * on the event so restore_sheets_for_event() can put it back.
+     *
+     * @param int $event_id
+     * @return int Sheets moved to the trash.
+     */
+    public static function trash_sheets_for_event($event_id) {
+        global $wpdb;
+        $event_id = (int) $event_id;
+        $t = Azure_Database::get_table_name('volunteer_sheets');
+        if (!$t || $event_id <= 0) {
+            return 0;
+        }
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, pta_event_id, is_template, status FROM {$t} WHERE pta_event_id = %d",
+            $event_id
+        ));
+        $saved = get_post_meta($event_id, self::TRASHED_SHEETS_META, true);
+        $saved = is_array($saved) ? $saved : array();
+        $trashed = 0;
+        foreach ((array) $rows as $row) {
+            if (!is_object($row) || (int) ($row->pta_event_id ?? 0) !== $event_id || !empty($row->is_template)) {
+                continue;
+            }
+            $status = (string) ($row->status ?? 'open');
+            if ($status === 'trashed') {
+                continue;
+            }
+            $wpdb->update($t, array('status' => 'trashed'), array('id' => (int) $row->id));
+            $saved[(int) $row->id] = $status === 'closed' ? 'closed' : 'open';
+            $trashed++;
+        }
+        if ($trashed) {
+            update_post_meta($event_id, self::TRASHED_SHEETS_META, $saved);
+            if (class_exists('Azure_Upcoming_Module')) {
+                Azure_Upcoming_Module::invalidate_cache();
+            }
+        }
+        return $trashed;
+    }
+
+    /**
+     * Bring back the sheets trash_sheets_for_event() moved to the trash, with
+     * the status each had before. Sheets trashed any other way stay trashed.
+     *
+     * @param int $event_id
+     * @return int|null Sheets restored, or null when the event has no record of trashed sheets.
+     */
+    public static function restore_sheets_for_event($event_id) {
+        global $wpdb;
+        $event_id = (int) $event_id;
+        $t = Azure_Database::get_table_name('volunteer_sheets');
+        if (!$t || $event_id <= 0) {
+            return null;
+        }
+        $saved = get_post_meta($event_id, self::TRASHED_SHEETS_META, true);
+        if (!is_array($saved) || empty($saved)) {
+            return null;
+        }
+        $restored = 0;
+        foreach ($saved as $sheet_id => $status) {
+            $sheet = self::get_sheet((int) $sheet_id);
+            if (!$sheet || (int) ($sheet->pta_event_id ?? 0) !== $event_id || (string) ($sheet->status ?? '') !== 'trashed') {
+                continue;
+            }
+            $wpdb->update(
+                $t,
+                array('status' => $status === 'closed' ? 'closed' : 'open'),
+                array('id' => (int) $sheet_id)
+            );
+            $restored++;
+        }
+        delete_post_meta($event_id, self::TRASHED_SHEETS_META);
+        if ($restored && class_exists('Azure_Upcoming_Module')) {
+            Azure_Upcoming_Module::invalidate_cache();
+        }
+        return $restored;
     }
 
     /**
@@ -882,10 +981,12 @@ class Azure_Volunteer_Signup {
     }
 
     /**
-     * Remove dated sheets whose event no longer exists or is in the trash.
-     * Catches events removed before sheets were deleted with them.
+     * Tidy dated sheets whose event is gone. A sheet on an event in the
+     * trash is moved to the trash with it (restored if the event is); a
+     * sheet on a permanently deleted event is deleted. Catches events
+     * removed before their sheets were handled.
      *
-     * @return int Sheets deleted.
+     * @return int Sheets moved to the trash or deleted.
      */
     public static function purge_orphan_sheets() {
         global $wpdb;
@@ -893,8 +994,9 @@ class Azure_Volunteer_Signup {
         if (!$t || !function_exists('get_post_status')) {
             return 0;
         }
-        $rows = $wpdb->get_results("SELECT id, pta_event_id, is_template FROM {$t} WHERE is_template = 0 AND pta_event_id > 0");
-        $deleted = 0;
+        $rows = $wpdb->get_results("SELECT id, pta_event_id, is_template, status FROM {$t} WHERE is_template = 0 AND pta_event_id > 0");
+        $changed = 0;
+        $trashed_events = array();
         foreach ((array) $rows as $row) {
             if (!is_object($row) || !empty($row->is_template)) {
                 continue;
@@ -904,16 +1006,20 @@ class Azure_Volunteer_Signup {
                 continue;
             }
             $status = get_post_status($event_id);
-            if ($status !== false && $status !== 'trash') {
-                continue;
+            if ($status === false) {
+                self::delete_one_sheet((int) $row->id);
+                $changed++;
+            } elseif ($status === 'trash' && (string) ($row->status ?? '') !== 'trashed') {
+                $trashed_events[$event_id] = true;
             }
-            self::delete_one_sheet((int) $row->id);
-            $deleted++;
         }
-        if ($deleted && class_exists('Azure_Upcoming_Module')) {
+        foreach (array_keys($trashed_events) as $event_id) {
+            $changed += self::trash_sheets_for_event($event_id);
+        }
+        if ($changed && class_exists('Azure_Upcoming_Module')) {
             Azure_Upcoming_Module::invalidate_cache();
         }
-        return $deleted;
+        return $changed;
     }
 
     public function on_event_untrashed($post_id) {
@@ -921,7 +1027,7 @@ class Azure_Volunteer_Signup {
         if (!$post_id || !function_exists('get_post_type') || get_post_type($post_id) !== 'pta_event') {
             return;
         }
-        self::set_instance_status_for_event($post_id, 'open');
+        self::restore_sheets_for_event($post_id);
         self::on_event_synced($post_id);
     }
 
@@ -957,20 +1063,6 @@ class Azure_Volunteer_Signup {
                 'event_date'     => $meta['event_date'],
                 'event_location' => $meta['event_location'],
             ),
-            array('pta_event_id' => (int) $event_id, 'is_template' => 0)
-        );
-    }
-
-    public static function set_instance_status_for_event($event_id, $status) {
-        global $wpdb;
-        $t = Azure_Database::get_table_name('volunteer_sheets');
-        if (!$t) {
-            return;
-        }
-        $status = in_array($status, array('open', 'closed', 'trashed'), true) ? $status : 'trashed';
-        $wpdb->update(
-            $t,
-            array('status' => $status),
             array('pta_event_id' => (int) $event_id, 'is_template' => 0)
         );
     }

@@ -14,6 +14,12 @@ class Azure_Calendar_GraphAPI {
 
     /** @var string|null Reason the last get_calendar_events() call failed. */
     private $last_fetch_error = null;
+
+    /** @var bool Whether the last get_calendar_events() call stopped before Graph's last page. */
+    private $last_fetch_truncated = false;
+
+    /** Graph's page size for calendarView; larger result sets follow @odata.nextLink. */
+    const EVENTS_PAGE_SIZE = 500;
     
     public function __construct() {
         if (class_exists('Azure_Calendar_Auth')) {
@@ -245,6 +251,7 @@ class Azure_Calendar_GraphAPI {
      */
     public function get_calendar_events($calendar_id, $start_date = null, $end_date = null, $max_events = null, $force_refresh = false, $user_email = null, $mailbox_email = null) {
         $this->last_fetch_error = null;
+        $this->last_fetch_truncated = false;
 
         if (!$this->auth) {
             $this->last_fetch_error = 'No calendar auth available';
@@ -259,7 +266,10 @@ class Azure_Calendar_GraphAPI {
             $end_date = date('Y-m-d\TH:i:s\Z', strtotime('+30 days'));
         }
         
-        $max_events = $max_events ?: Azure_Settings::get_setting('calendar_max_events_per_calendar', 100);
+        $max_events = (int) ($max_events ?: Azure_Settings::get_setting('calendar_max_events_per_calendar', 100));
+        if ($max_events < 1) {
+            $max_events = 100;
+        }
         
         // Include mailbox in cache key if provided
         $cache_key = 'azure_calendar_events_' . md5($calendar_id . $start_date . $end_date . $max_events . ($mailbox_email ?? ''));
@@ -295,7 +305,7 @@ class Azure_Calendar_GraphAPI {
             $query_params = array(
                 'startDateTime' => $start_date,
                 'endDateTime'   => $end_date,
-                '$top'          => $max_events,
+                '$top'          => min($max_events, self::EVENTS_PAGE_SIZE),
                 '$orderby'      => 'start/dateTime',
                 '$select'       => 'id,subject,start,end,location,attendees,body,isAllDay,showAs,sensitivity,categories,isCancelled,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,onlineMeetingProvider,webLink,seriesMasterId,type,iCalUId',
             );
@@ -326,49 +336,57 @@ class Azure_Calendar_GraphAPI {
             
             Azure_Logger::debug("Calendar API: Using timezone preference: {$outlook_timezone} (from: {$preferred_timezone})", 'Calendar');
             
-            $response = wp_remote_get($api_url, array(
-                'headers' => array(
-                    'Authorization' => 'Bearer ' . $access_token,
-                    'Content-Type' => 'application/json',
-                    'Prefer' => 'outlook.timezone="' . $outlook_timezone . '"'
-                ),
-                'timeout' => 30
-            ));
-            
-            if (is_wp_error($response)) {
-                Azure_Logger::error('Calendar API: Failed to get events - ' . $response->get_error_message());
-                return array();
-            }
-            
-            $response_code = wp_remote_retrieve_response_code($response);
-            $response_body = wp_remote_retrieve_body($response);
-            
-            Azure_Logger::debug("Calendar API: Events response code: {$response_code}", 'Calendar');
-            
-            if ($response_code !== 200) {
-                $error_context = $mailbox_email ? "mailbox '{$mailbox_email}'" : "user's own calendars";
-                Azure_Logger::error("Calendar API: Events request failed for {$error_context}, calendar ID '{$calendar_id}' - Status {$response_code}: {$response_body}");
-                
-                // Provide helpful hint for 404 errors
-                if ($response_code === 404) {
-                    Azure_Logger::error("Calendar API: 404 error typically means the calendar ID doesn't exist in the target mailbox. You may need to delete and re-create calendar mappings after changing mailbox settings.");
+            $headers = array(
+                'Authorization' => 'Bearer ' . $access_token,
+                'Content-Type' => 'application/json',
+                'Prefer' => 'outlook.timezone="' . $outlook_timezone . '"'
+            );
+            $error_context = ($mailbox_email ? "mailbox '{$mailbox_email}'" : "user's own calendars") . ", calendar ID '{$calendar_id}'";
+
+            // Follow @odata.nextLink so a calendar with more events than one
+            // page holds is read in full. A failure on any page fails the
+            // whole fetch: a partial list would look like deletions to the
+            // sync engine's prune step.
+            $events    = array();
+            $page_url  = $api_url;
+            $page      = 0;
+            $max_pages = max(1, (int) self::filter('azure_calendar_graph_max_pages', 20));
+            while ($page_url !== '') {
+                $page++;
+                $data = $this->fetch_events_page($page_url, $headers, $page, $error_context);
+                if ($data === null) {
+                    return array();
                 }
-                $this->last_fetch_error = 'Graph returned HTTP ' . (int) $response_code;
-                return array();
+                foreach ($data['value'] as $raw_event) {
+                    $events[] = $raw_event;
+                }
+                $next = (isset($data['@odata.nextLink']) && is_string($data['@odata.nextLink'])) ? $data['@odata.nextLink'] : '';
+                if ($next === '') {
+                    break;
+                }
+                if (count($events) >= $max_events || $page >= $max_pages) {
+                    $this->last_fetch_truncated = true;
+                    Azure_Logger::warning("Calendar API: Stopped after {$page} page(s) and " . count($events) . " events for {$error_context}; Graph has more (limit {$max_events} events / {$max_pages} pages)", 'Calendar');
+                    break;
+                }
+                $page_url = $next;
+            }
+            if (count($events) > $max_events) {
+                $events = array_slice($events, 0, $max_events);
+                $this->last_fetch_truncated = true;
             }
             
-            $data = json_decode($response_body, true);
-            $events = $data['value'] ?? array();
-            
-            Azure_Logger::info("Calendar API: Raw events count from Graph API: " . count($events), 'Calendar');
+            Azure_Logger::info("Calendar API: Raw events count from Graph API: " . count($events) . " ({$page} page(s))", 'Calendar');
             
             // Process events for easier frontend consumption
             $processed_events = $this->process_events($events);
             
             Azure_Logger::info("Calendar API: Processed events count: " . count($processed_events), 'Calendar');
             
-            // Cache the results
-            $this->cache_data($cache_key, $processed_events, $this->cache_duration);
+            // The cache stores rows, not the completeness flag.
+            if (!$this->last_fetch_truncated) {
+                $this->cache_data($cache_key, $processed_events, $this->cache_duration);
+            }
             
             $mailbox_context = $mailbox_email ? " (mailbox: {$mailbox_email})" : '';
             Azure_Logger::info('Calendar API: Retrieved ' . count($processed_events) . ' events for calendar ' . $calendar_id . $mailbox_context);
@@ -395,6 +413,127 @@ class Azure_Calendar_GraphAPI {
      */
     public function get_last_fetch_error() {
         return $this->last_fetch_error;
+    }
+
+    /**
+     * Whether the last get_calendar_events() call hit its event or page
+     * limit while Graph still had more pages. The events returned are real,
+     * but anything missing from them may simply not have been read.
+     *
+     * @return bool
+     */
+    public function is_last_fetch_truncated() {
+        return $this->last_fetch_truncated;
+    }
+
+    /**
+     * GET one calendarView page. Transport errors, HTTP 429 and 5xx, and
+     * unreadable bodies are retried once after a short backoff. On failure
+     * sets last_fetch_error and returns null.
+     *
+     * @param string $url
+     * @param array  $headers
+     * @param int    $page          1-based page number, for messages.
+     * @param string $error_context Mailbox and calendar, for the log.
+     * @return array|null Decoded body with a `value` list, or null.
+     */
+    private function fetch_events_page($url, array $headers, $page, $error_context) {
+        $attempts = 1 + max(0, (int) self::filter('azure_calendar_graph_retries', 1));
+        $timeout  = max(5, (int) self::filter('azure_calendar_graph_timeout', 45));
+        $where    = $page > 1 ? " on page {$page}" : '';
+
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            $retry_after = 0;
+            $response = wp_remote_get($url, array(
+                'headers' => $headers,
+                'timeout' => $timeout,
+            ));
+
+            if (is_wp_error($response)) {
+                $error = 'Graph request failed' . $where . ': ' . $response->get_error_message();
+                $retryable = true;
+            } else {
+                $code = (int) wp_remote_retrieve_response_code($response);
+                $body = (string) wp_remote_retrieve_body($response);
+                Azure_Logger::debug("Calendar API: Events response code: {$code}{$where}", 'Calendar');
+
+                if ($code === 200) {
+                    // Associative decoding alone turns both {} and [] into an
+                    // empty array. Only the latter can be an empty calendar.
+                    if (self::valid_events_page(json_decode($body))) {
+                        return json_decode($body, true);
+                    }
+                    $error = 'Graph returned an unreadable events response' . $where . ' (HTTP ' . $code . ', ' . strlen($body) . ' bytes)';
+                    $retryable = true;
+                } else {
+                    $error = 'Graph returned HTTP ' . $code . $where;
+                    $retryable = ($code === 429 || $code >= 500);
+                    $retry_after = (int) wp_remote_retrieve_header($response, 'retry-after');
+                    Azure_Logger::error("Calendar API: Events request failed for {$error_context}{$where} - Status {$code}: " . substr($body, 0, 1000));
+                    if ($code === 404) {
+                        Azure_Logger::error("Calendar API: 404 error typically means the calendar ID doesn't exist in the target mailbox. You may need to delete and re-create calendar mappings after changing mailbox settings.");
+                    }
+                }
+            }
+
+            if (!$retryable || $attempt >= $attempts) {
+                Azure_Logger::error("Calendar API: Failed to get events for {$error_context} - {$error}" . ($attempt > 1 ? " (after {$attempt} attempts)" : ''));
+                $this->last_fetch_error = $error;
+                return null;
+            }
+
+            $delay = $retry_after > 0 ? $retry_after : 2 * $attempt;
+            $delay = (int) self::filter('azure_calendar_graph_retry_delay', min($delay, 10), $attempt);
+            Azure_Logger::warning("Calendar API: {$error} for {$error_context}; retrying in {$delay}s", 'Calendar');
+            if ($delay > 0) {
+                sleep($delay);
+            }
+        }
+
+        return null;
+    }
+
+    private static function valid_events_page($page) {
+        if (!is_object($page) || property_exists($page, 'error') || !is_array($page->value ?? null)) {
+            return false;
+        }
+        if (property_exists($page, '@odata.nextLink')) {
+            $next = $page->{'@odata.nextLink'};
+            if (!is_string($next) || !filter_var($next, FILTER_VALIDATE_URL)
+                || strpos($next, 'https://graph.microsoft.com/v1.0/') !== 0) {
+                return false;
+            }
+        }
+        foreach ($page->value as $row) {
+            if (!is_object($row) || !is_string($row->id ?? null) || trim($row->id) === '') {
+                return false;
+            }
+            if (isset($row->isCancelled) && !is_bool($row->isCancelled)) {
+                return false;
+            }
+            if (!empty($row->isCancelled)) {
+                continue;
+            }
+            foreach (array('start', 'end') as $field) {
+                $date = $row->{$field}->dateTime ?? null;
+                if (!is_string($date) || trim($date) === '' || strtotime($date) === false) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * apply_filters() when WordPress is loaded.
+     *
+     * @param string $hook
+     * @param mixed  $value
+     * @param mixed  ...$args
+     * @return mixed
+     */
+    private static function filter($hook, $value, ...$args) {
+        return function_exists('apply_filters') ? apply_filters($hook, $value, ...$args) : $value;
     }
 
     /**
