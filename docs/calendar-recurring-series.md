@@ -1,6 +1,6 @@
 # Calendar: WordPress-first recurring series
 
-Added in 3.147.220. Admins create weekly or monthly series under **PTA Tools → Calendar → Series**. The plugin writes each series straight into a mapped mailbox calendar with Microsoft Graph, and each date becomes a `pta_event` post that volunteer sign-up sheets can attach to.
+Added in 3.147.220; sign-in, AI tools, the Event Manager role and skip-date sources in 3.147.221. Admins create weekly or monthly series under **PTA Tools → Calendar → Series**. The plugin writes each series straight into a mapped mailbox calendar with Microsoft Graph, and each date becomes a `pta_event` post that volunteer sign-up sheets can attach to.
 
 ## Why
 
@@ -69,13 +69,15 @@ The pull sync only reads. It never writes to Outlook or to the plugin's series f
 - The role is created on upgrade and activation without touching an existing role or re-adding a capability an admin removed.
 - Deleting the plugin (`uninstall.php`) removes the role and capability, turns its members into subscribers (never role-less), and deletes the stored series tokens, their encryption key and the MCP switches. Module tables are kept.
 
-**One shared credential.** Every series write goes through the single Microsoft sign-in an administrator connected on the Series tab (or the app-only token in app mode). That covers the Series tab, Event Managers and AI assistants alike. Nobody else needs their own Exchange delegate access or their own Connect, and nobody else can see or use the tokens.
-
-> The pull **sync** still uses the Calendar Config sign-in (`calendar_embed_user_email`), which is separate from the Series sign-in. Both can be Jamie. Moving sync onto the Series sign-in is a possible follow-up once #88 (which reworks the sync fetch) has landed.
+**One shared credential for the whole Calendar module.**
+- Calendar sync, calendar discovery on the Sync tab, embeds and every series write (Series tab, Event Managers, AI assistants) go through the single Microsoft sign-in an administrator connected on the Series tab, or the app-only token in app mode.
+- The old per-user sign-in on System → Config (`calendar_embed_user_email`) is retired. That page now only lists the shared mailboxes.
+- Nobody else needs their own Exchange delegate access or their own Connect, and nobody else can see or use the tokens.
+- If the sign-in is missing or revoked, sync pauses without deleting anything (the fetch counts as failed), and PTA Tools screens show Connect or Reconnect.
 
 ## AI assistants (MCP)
 
-The `cal_*` tools let assistants list, preview, create, change and delete series on any mapped calendar. Writes only work on calendars whose **Allow MCP control** switch is on (Calendar → Sync, admin-only, off by default). `cal_preview_series` returns the dates, suggested exclusions (holidays) and overlaps without writing, so an assistant can propose excluded dates for the admin to confirm. See [runbooks/calendar-series-mcp.md](runbooks/calendar-series-mcp.md).
+The `cal_*` tools let assistants list, preview, create, change and delete series on any mapped calendar. Writes only work on calendars whose **Allow MCP control** switch is on (Calendar → Sync, admin-only, off by default). With the switch off, the calendar is read-only for AI tools: list, get and preview still work. `cal_preview_series` returns the dates and skip-date suggestions without writing, so an assistant can propose excluded dates for the admin to confirm. Each suggestion is labelled `calendar` (clashing or all-day events already on the mapped calendars), `federal_holidays` or `district` (the school district ICS feed, if an admin set one on Calendar → Sync). See [runbooks/calendar-series-mcp.md](runbooks/calendar-series-mcp.md).
 
 ## Microsoft Graph sign-in and permissions
 
@@ -88,7 +90,7 @@ Series writes support two sign-in modes, chosen under **Calendar → Series → 
 | Mailbox access comes from | That account's Exchange rights on the mailbox calendar (Editor/delegate, or Full Access) | Exchange RBAC for Applications or an application access policy |
 | Admin consent | Not needed, unless your tenant blocks user consent | Needed (or an Exchange RBAC role) |
 
-Calendar Embed and pull Sync are not affected. They keep using their existing delegated sign-in (`calendar_embed_user_email`) with `Calendars.Read`, `Calendars.ReadWrite`, `Calendars.Read.Shared` and `Calendars.ReadWrite.Shared`.
+Since 3.147.221, Calendar Embed and pull Sync use this same sign-in too, and the old per-user Calendar Config sign-in is retired. The delegated scopes above already cover reading the shared mailbox calendars. The account must be able to read every mapped mailbox calendar; Editor or Full Access includes that.
 
 ### Delegated mode: how it works
 
@@ -115,7 +117,7 @@ Errors are written for an admin to act on. A 403 names the account and the mailb
 - [ ] **Certificates & secrets**: make sure the client secret in PTA Tools → System → Config is current. The tenant ID should be set; `common` falls back to `organizations`.
 - [ ] No **application** `Calendars.*` permission is needed for delegated mode. If one was added for the earlier app-only design, remove it.
 
-**2. Exchange: give Jamie edit rights on the target mailbox calendar.** He may already have them. Check access will tell you.
+**2. Exchange: give Jamie edit rights on every mapped mailbox calendar** (`watchdogscalendar@`, `artcalendar@`, `calendar@`, …). Sync reads them and series write to them through his sign-in. He may already have them; Check access will tell you.
 
 - [ ] Least privilege (recommended): Editor on the calendar folder:
 
@@ -134,7 +136,8 @@ Add-MailboxFolderPermission -Identity 'watchdogscalendar@wilderptsa.net:\Calenda
 **3. WordPress**
 
 - [ ] Optional but recommended: set `PTA_TOOLS_TOKEN_KEY` (a long random string) as a Container App secret mapped to an environment variable, or in `wp-config.php` on lwptsa.net, **before** connecting.
-- [ ] PTA Tools → Calendar → **Series** → **Connect Microsoft account** → sign in as Jamie → accept the consent prompt.
+- [ ] PTA Tools → Calendar → **Series** → **Connect Microsoft account** → sign in as Jamie → accept the consent prompt. **After upgrading to 3.147.221, do this first:** calendar sync no longer uses the old Calendar Config sign-in and stays paused until this is connected. Nothing is deleted while it's paused.
+- [ ] Optional: PTA Tools → Calendar → **Sync** → *School district calendar*: paste your district's ICS link so series previews suggest its no-school days.
 - [ ] **Check access** for each mapped calendar you'll use. Expect "can read and edit … Nothing was written."
 - [ ] Create a two-date test series on a test calendar, confirm it shows up in that mailbox's calendar with no invitation, edit it, then delete it.
 
@@ -163,6 +166,8 @@ php tests/test-calendar-series.php              # create, edit, exclude, re-incl
 php tests/test-calendar-series-auth.php         # PKCE connect, encrypted token store, refresh, revocation, disconnect, mode selection, delegated access check
 php tests/test-calendar-series-permissions.php  # app-only mode: missing permission, token failures, roles; admin-only gates
 php tests/test-calendar-series-mcp.php          # MCP tools, MCP control switch, Event Manager, confirm paths, preview, several calendars
+php tests/test-calendar-series-skip-sources.php # skip-date sources: calendar events, federal holidays, district ICS
+php tests/test-calendar-graph-fetch-errors.php  # calendar reads use the shared sign-in; no token is a fetch error
 tests/run-all.sh
 ```
 

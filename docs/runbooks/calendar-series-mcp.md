@@ -1,14 +1,19 @@
 # PTA Tools: calendar series over MCP
 
-AI assistants connected through **PTA Tools MCP** can list, preview, create, change and delete the recurring series managed on **Calendar → Series**. Series are written into a mapped calendar's mailbox (see [calendar-recurring-series.md](../calendar-recurring-series.md)) through the one Microsoft sign-in an administrator connected. Callers never need their own Microsoft or Exchange access, and no tool returns token material.
+AI assistants connected through **PTA Tools MCP** can list, preview, create, change and delete the recurring series managed on **Calendar → Series**. Series are written into a mapped calendar's mailbox (see [calendar-recurring-series.md](../calendar-recurring-series.md)) through the one Microsoft sign-in an administrator connected on Calendar → Series. Calendar sync and embeds use the same sign-in. Callers never need their own Microsoft or Exchange access, and no tool returns token material.
 
 ## Handoff for the assistant
 
 - Start with `cal_list_calendars` to see the mapped calendars and which ones have `mcp_control: true`.
-- Before creating or changing a series, call `cal_preview_series` and show the user the dates. Propose excluded dates: no-school days, school breaks, and the `suggested_exclusions`, which are US federal holidays still in the series. Let the user confirm them; school calendars differ, so never present a guess as fact.
+- Before creating or changing a series, call `cal_preview_series` and show the user the dates. Propose excluded dates from `suggested_exclusions`, quoting each one's `source_label`. Each comes from one of three sources:
+  - `calendar`: events already on the mapped calendars that clash or are all-day.
+  - `federal_holidays`.
+  - `district`: the school district calendar, if an admin set one. Each suggestion has `likely_no_school`.
+
+  Let the user confirm them; a suggestion is a hint, not a fact. Pass on any `warnings` (for example, the district feed couldn't be read).
 - Create with `cal_create_series` and the agreed `excluded_dates`. Add more later with `cal_update_series` and `add_excluded_dates`.
 - If `cal_update_series` comes back with `confirm_required` and a `preview` (volunteer sign-ups or Outlook single-date changes that would be lost), show it and call again with `confirm=true` only after the user agrees. `cal_delete_series` works the same way.
-- Calendars with `mcp_control: false` can be read and previewed but not changed. Ask an administrator, or make the change on the Series tab.
+- **MCP control off means read-only.** On calendars with `mcp_control: false`, `cal_list_calendars`, `cal_list_series`, `cal_get_series` and `cal_preview_series` still work. `cal_create_series`, `cal_update_series` and `cal_delete_series` are refused with `mcp_control_off` (403), even with `confirm=true`. Ask an administrator to turn the switch on, or make the change on the Series tab.
 
 ## Who can use what
 
@@ -19,7 +24,10 @@ Three things must all allow a call:
    - **Calendar series: list, read and preview** (`calendar_series`) for the read tools.
    - **Calendar series: create, change and delete** (`calendar_series_edit`) for the write tools.
    - Both are **unticked for every role by default**. Administrators always have them.
-3. **Per-calendar switch:** **Allow MCP control** on Calendar → Sync, one per mapped calendar. It's **off by default** and only an administrator can change it. It's enforced in the tool handlers for create, update and delete. Read tools and previews work on every calendar and report `mcp_control`. The Series tab ignores this switch.
+3. **Per-calendar switch:** **Allow MCP control** on Calendar → Sync, one per mapped calendar. It's **off by default** and only an administrator can change it.
+   - Off means **read-only**, deliberately: list, get and preview work on every calendar and report `mcp_control`.
+   - Create, update and delete check the switch server-side in the tool handlers (`guard_calendar`) and are refused when it's off.
+   - The Series tab ignores this switch.
 
 | Tool | Kind | Group |
 |---|---|---|
@@ -31,7 +39,8 @@ Three things must all allow a call:
 | `cal_update_series` | update; `confirm=true` when sign-ups or Outlook changes would be lost | `calendar_series_edit` + MCP control |
 | `cal_delete_series` | destructive, `confirm=true` | `calendar_series_edit` + MCP control |
 
-Event Managers can connect an assistant even without `edit_posts`, but they get no tools until their row is ticked.
+- Event Managers can connect an assistant even without `edit_posts`, but they get no tools until their row is ticked.
+- With `calendar_series_edit` ticked, Event Managers (not only administrators) can delete a whole series. `confirm=true` is still required, and without it the call returns a preview of what would be lost.
 
 Connect/Disconnect, the sign-in mode and the MCP control switches stay with administrators (`manage_options`).
 
@@ -48,10 +57,28 @@ Connect/Disconnect, the sign-in mode and the MCP control switches stay with admi
 
 The result includes:
 
-- `pattern_dates`, `excluded_dates`, and `occurrences` (date, weekday, times) with a `count`
-- `suggested_exclusions` (holidays still in the series)
-- `overlaps` (other events on that calendar at the same time)
-- `calendar.mcp_control`, and `valid`/`errors`
+- `pattern_dates`, `excluded_dates`, and `occurrences` (date, weekday, times) with a `count`.
+- `suggested_exclusions`: one entry per date and source, each with `date`, `source`, `source_label`, `reason` and, for district entries, `likely_no_school`. The sources are:
+
+  | `source` | `source_label` | Where it comes from |
+  |---|---|---|
+  | `calendar` | `Calendar: <calendar name>` | Events already synced into WordPress from **any** mapped calendar that clash with the series time, or are all-day or multi-day on that date. Plugin data only, with no extra Microsoft calls. The series' own dates are ignored when previewing an edit. |
+  | `federal_holidays` | `US federal holiday` | Computed. |
+  | `district` | `District calendar` | All-day and multi-day events from the school district ICS feed an administrator set on Calendar → Sync (blank by default). Timed, cancelled and repeating events are ignored. |
+
+- `exclusion_sources`: the status of each source (`ok`, `not_configured`, `error` or `skipped`), with a count and any message.
+- `warnings`: for example, the district feed couldn't be read. The preview still works with the other sources.
+- `overlaps`: time clashes only, kept for older clients.
+- `calendar.mcp_control`, and `valid`/`errors`.
+
+Pass `"exclusion_sources": ["district", "federal_holidays"]` to use only some sources. The default is all of them.
+
+**District calendar feed.**
+- An administrator sets the URL on Calendar → Sync → *School district calendar*. http(s) and webcal links are accepted; webcal becomes https.
+- It's fetched on the server with `wp_safe_remote_get`, which refuses private and loopback hosts, with a 10-second timeout and a 2 MB cap.
+- The parsed feed is cached for 6 hours. A failure is cached for 15 minutes, so a dead feed isn't hammered.
+- Nothing is district-specific: every site points at its own district.
+- ICS only for now; RSS and JSON feeds aren't supported.
 
 **Preview an edit:** send `id` plus the fields that change. `changes` then lists `added_dates`, `removed_dates`, `signups_on_removed`, whether the schedule is rebuilt, and any `outlook_exceptions_discarded`.
 
@@ -83,6 +110,7 @@ Write errors carry a status:
 ## Testing
 
 ```bash
-php tests/test-calendar-series-mcp.php   # MCP control, Event Manager (UI + MCP), confirm paths, preview/exclusions, several calendars, shared sign-in, volunteer sheet, audit, uninstall
+php tests/test-calendar-series-mcp.php           # MCP control (read-only when off), Event Manager (UI + MCP, incl. delete), confirm paths, preview/exclusion sources, several calendars, shared sign-in, volunteer sheet, audit, uninstall
+php tests/test-calendar-series-skip-sources.php  # calendar/holiday/district sources, ICS parsing (fixtures/district-calendar.ics), URL validation, caching, safe failure
 tests/run-all.sh
 ```

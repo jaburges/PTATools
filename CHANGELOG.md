@@ -2,27 +2,35 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
-## Unreleased — Calendar series in AI Connectors and the Event Manager role
+## 3.147.221 — One Microsoft sign-in for the Calendar, series in AI Connectors, Event Manager role and skip-date sources
 
-Builds on 3.147.220 (series) and 3.147.219 (volunteer MCP). The release that ships this needs a version bump (next free: 3.147.221).
+**After upgrading:** an administrator must click **Connect Microsoft account** on Calendar → Series (if that hasn't been done already). Calendar sync no longer uses the old Calendar Config sign-in, so it pauses until the shared sign-in is connected. Nothing is deleted while it's paused.
 
 ### Added
 
 - Seven [calendar series MCP tools](docs/runbooks/calendar-series-mcp.md) for every mapped calendar:
   - **`cal_list_calendars`**, **`cal_list_series`** and **`cal_get_series`**.
-  - **`cal_preview_series`**, a dry run that never writes. It returns the generated dates, excluded dates, US federal holidays still in the series as suggested exclusions, overlapping events on the same calendar, and for an edit the dates and sign-ups it would remove and any Outlook single-date changes it would discard.
+  - **`cal_preview_series`**, a dry run that never writes. It returns the generated dates, excluded dates, labelled skip-date suggestions (see below), and for an edit the dates and sign-ups it would remove and any Outlook single-date changes it would discard. `exclusion_sources` picks which sources to use; the default is all.
   - **`cal_create_series`**, which can create a volunteer sheet for every date or link an existing one through the `vol_*` tools.
   - **`cal_update_series`**, which returns a preview and changes nothing unless `confirm=true` when sign-ups or Outlook changes would be lost.
   - **`cal_delete_series`**, which is destructive and previews the losses without `confirm=true`.
-- **Allow MCP control** per mapped calendar on Calendar → Sync. It's administrators only and off by default. With it off, the tools can read and preview that calendar but not create, change or delete series there. The Series tab isn't affected.
+- **Allow MCP control** per mapped calendar on Calendar → Sync. It's administrators only and off by default. With it off the calendar is read-only for AI tools: list, get and preview still work, while create, change and delete are refused. The Series tab isn't affected.
+- **Skip-date suggestions from three sources**, each labelled in the preview:
+  - **Calendar:** events already synced from any mapped calendar that clash with the series time or are all-day or multi-day on that date. This uses the plugin's own data, with no extra Microsoft calls.
+  - **US federal holidays.**
+  - **District calendar:** your school district's calendar, from an ICS URL an administrator sets on Calendar → Sync. It's blank by default, accepts http(s) and webcal links, and is read on the server with a 10-second timeout and a 2 MB cap, then cached for six hours. Only all-day and multi-day events are suggested, and each says whether it looks like a no-school day. If the feed can't be read, the preview still works and shows a warning.
 - **Event Manager** role (`pta_event_manager`, capability `pta_manage_calendar_series`): the Series screen (its own **Calendar Series** menu) and the series tools without full admin. Connect/Disconnect, sign-in mode and MCP control stay with administrators.
   - AI Connectors role grid rows **Calendar series: list, read and preview** and **Calendar series: create, change and delete** are unticked for every role by default. Event Managers can connect an assistant but get no tools until ticked.
-- **Preview dates** on the Series tab shows the generated dates, excluded dates, holiday suggestions and overlaps before saving.
+- **Preview dates** on the Series tab shows the generated dates, excluded dates and the labelled skip-date suggestions before saving.
 - `uninstall.php` removes the Event Manager role (its members become subscribers), the stored series tokens, their key and the MCP switches.
 
 ### Changed
 
-- All series writes, from the Series tab, Event Managers or AI tools, go through the one shared Microsoft sign-in. No tool returns token material.
+- **One Microsoft sign-in for the whole Calendar module.**
+  - Calendar sync, calendar discovery on the Sync tab, embeds and every series write (Series tab, Event Managers, AI tools) use the shared sign-in connected on Calendar → Series. That's delegated by default, or app-only if chosen.
+  - The old per-user sign-in on System → Config is retired; that page now only lists the shared mailboxes.
+  - A missing or revoked sign-in pauses sync without deleting anything, and an admin notice offers Connect or Reconnect.
+  - No tool returns token material.
 - MCP tools can now attach a preview to a "confirm=true needed" answer. The `cal_` tools join `nl_` and `vol_` as a private family, so the audit log keeps only identifiers and field names.
 
 ## 3.147.220 — Recurring series written from WordPress
