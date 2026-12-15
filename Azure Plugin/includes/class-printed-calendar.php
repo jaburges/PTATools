@@ -51,7 +51,11 @@ class Azure_Printed_Calendar {
     }
 
     public static function cap() {
-        return class_exists('Azure_Admin_Menu_Customizer') ? Azure_Admin_Menu_Customizer::CAP : 'manage_options';
+        return 'pta_calendar_view';
+    }
+
+    public static function can_print() {
+        return current_user_can('manage_options') || current_user_can(self::cap());
     }
 
     // ── Calendars and their poster settings ─────────────────────────────
@@ -115,7 +119,7 @@ class Azure_Printed_Calendar {
     }
 
     public function ajax_save() {
-        if (!current_user_can(self::cap())) {
+        if (!current_user_can('manage_options')) {
             wp_send_json_error(array('message' => __('You do not have permission to change printed calendars.', 'azure-plugin')), 403);
         }
         check_ajax_referer(self::SAVE_ACTION, 'nonce');
@@ -183,7 +187,7 @@ class Azure_Printed_Calendar {
     }
 
     public function serve() {
-        if (!current_user_can(self::cap())) {
+        if (!self::can_print()) {
             wp_die(esc_html__('You do not have permission to print calendars.', 'azure-plugin'), 403);
         }
         check_admin_referer(self::ACTION);
@@ -193,7 +197,7 @@ class Azure_Printed_Calendar {
             wp_die(esc_html__('Choose a calendar to print.', 'azure-plugin'), 400);
         }
         $settings = self::settings($args['calendar']);
-        if (isset($_GET['s']) && is_array($_GET['s'])) {
+        if (current_user_can('manage_options') && isset($_GET['s']) && is_array($_GET['s'])) {
             // Unsaved edits from the Printed Calendars form, so the preview matches what is typed.
             $settings = self::sanitize_settings($_GET['s']);
         }

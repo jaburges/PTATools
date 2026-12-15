@@ -19,6 +19,7 @@ class Azure_Home_Screen {
     const VAPID_PRIVATE = 'pta_push_vapid_private';
     const CRON = 'pta_home_screen_send_due';
     const NONCE = 'pta_home_screen';
+    const ADMIN_NONCE = 'pta_home_screen_admin';
     const BATCH = 40;
 
     private static $instance = null;
@@ -58,7 +59,7 @@ class Azure_Home_Screen {
      * @param string $blurb
      */
     public static function render_module_switch($module, $blurb, $label = '') {
-        if (!class_exists('Azure_Settings')) {
+        if (!class_exists('Azure_Settings') || !current_user_can('manage_options')) {
             return;
         }
         $enabled = Azure_Settings::is_module_enabled($module);
@@ -83,18 +84,25 @@ class Azure_Home_Screen {
     }
 
     public function render_admin_page($screen = 'pin') {
-        if (!current_user_can('manage_options')) {
-            return;
+        $admin = current_user_can('manage_options');
+        $can_draft = $admin || current_user_can('pta_notifications_draft');
+        $can_send = $admin || current_user_can('pta_notifications_send');
+        if (!$admin && ($screen !== 'notifications' || (!$can_draft && !$can_send))) {
+            wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
         }
-        if ($screen !== 'notifications' && $screen !== 'pin') {
-            $screen = 'pin';
+        if ($admin) {
+            $this->ensure_tables();
+            $this->vapid_keys(true);
         }
-        $this->ensure_tables();
-        $notice = $this->handle_admin_post();
+        $notice = $this->handle_admin_post($screen, $can_draft, $can_send);
         $editing = null;
         $edit_id = isset($_GET['id']) ? (int) $_GET['id'] : 0;
-        if (isset($_GET['action']) && $_GET['action'] === 'edit' && $edit_id) {
+        if ($screen === 'notifications' && isset($_GET['action']) && $_GET['action'] === 'edit' && $edit_id) {
             $editing = $this->get_notification($edit_id);
+            if (!$editing || !in_array($editing->status, array('draft', 'scheduled'), true)
+                || ($editing->status === 'scheduled' && !$can_send)) {
+                $editing = null;
+            }
         }
         $notifications = $this->list_notifications();
         $counts = $this->subscription_counts();
@@ -282,7 +290,9 @@ class Azure_Home_Screen {
         if ($endpoint === '' || !preg_match('#^https://#', $endpoint) || $p256dh === '' || $auth === '') {
             wp_send_json_error('invalid', 400);
         }
-        $this->ensure_tables();
+        if (!$this->tables_ready()) {
+            wp_send_json_error('unavailable', 503);
+        }
         global $wpdb;
         $table = $wpdb->prefix . 'azure_push_subscriptions';
         $hash = hash('sha256', $endpoint);
@@ -324,8 +334,7 @@ class Azure_Home_Screen {
         if (!self::is_enabled()) {
             return;
         }
-        $this->ensure_tables();
-        if (get_transient('pta_push_sending')) {
+        if (!$this->tables_ready() || get_transient('pta_push_sending')) {
             return;
         }
         set_transient('pta_push_sending', 1, 120);
@@ -526,34 +535,43 @@ class Azure_Home_Screen {
         return $out;
     }
 
-    private function handle_admin_post() {
+    private function handle_admin_post($screen, $can_draft, $can_send) {
         if (empty($_POST['pta_home_screen_action'])) {
             return '';
         }
-        check_admin_referer(self::NONCE);
+        check_admin_referer(self::ADMIN_NONCE);
         $action = sanitize_key(wp_unslash($_POST['pta_home_screen_action']));
         if ($action === 'pin') {
+            if ($screen !== 'pin' || !current_user_can('manage_options')) {
+                wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+            }
             $on = !empty($_POST['show_pin']);
             Azure_Settings::update_setting(self::SHOW_PIN, $on);
             return $on ? __('Pinning instructions are on.', 'azure-plugin') : __('Pinning instructions are off.', 'azure-plugin');
         }
-        if ($action === 'delete') {
+        if ($screen !== 'notifications' || !self::is_enabled()) {
+            wp_die(esc_html__('Notifications unavailable.', 'azure-plugin'), 403);
+        }
+        if ($action === 'delete' && current_user_can('manage_options')) {
             $this->delete_notification((int) $_POST['notification_id']);
             return __('Notification deleted.', 'azure-plugin');
         }
         if ($action === 'save') {
-            $id = $this->save_notification_from_post();
-            if (!empty($_POST['send_now']) && $id) {
-                $this->mark_due_now($id);
+            $sending = !empty($_POST['send_now']) || !empty($_POST['schedule']);
+            if ($sending ? !$can_send : !$can_draft) {
+                wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+            }
+            $this->save_notification_from_post($can_draft, $can_send);
+            if (!empty($_POST['send_now'])) {
                 $this->process_due();
                 return __('Notification is sending.', 'azure-plugin');
             }
             return __('Notification saved.', 'azure-plugin');
         }
-        return '';
+        wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
     }
 
-    private function save_notification_from_post() {
+    private function save_notification_from_post($can_draft, $can_send) {
         global $wpdb;
         $table = $wpdb->prefix . 'azure_push_notifications';
         $audience = isset($_POST['audience']) ? sanitize_key(wp_unslash($_POST['audience'])) : 'all';
@@ -578,6 +596,8 @@ class Azure_Home_Screen {
         $status = 'draft';
         if ($schedule && $send_at) {
             $status = 'scheduled';
+        } elseif ($schedule) {
+            wp_die(esc_html__('Choose a valid send time.', 'azure-plugin'), 400);
         }
         if (!empty($_POST['send_now'])) {
             $status = 'scheduled';
@@ -594,21 +614,30 @@ class Azure_Home_Screen {
         );
         $id = isset($_POST['notification_id']) ? (int) $_POST['notification_id'] : 0;
         $existing = $id ? $this->get_notification($id) : null;
-        if ($existing && in_array($existing->status, array('draft', 'scheduled'), true)) {
-            $wpdb->update($table, $row, array('id' => $id));
+        if ($id) {
+            if (!$existing || !in_array($existing->status, array('draft', 'scheduled'), true)
+                || ($existing->status === 'scheduled' && !$can_send)) {
+                wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+            }
+            if (!$can_draft) {
+                // Send-only reviewers approve the saved copy, never posted text or audience.
+                check_admin_referer('pta_review_notification_' . hash('sha256', serialize($existing)), 'review_nonce');
+                $row = array('status' => $status, 'send_at' => $send_at);
+            }
+            $where = $can_draft ? array('id' => $id, 'status' => $existing->status) : (array) $existing;
+            $saved = $wpdb->update($table, $row, $where);
+            if ($saved === false || ($saved === 0 && $status !== $existing->status)) {
+                wp_die(esc_html__('Notification changed or could not be saved. Reload and try again.', 'azure-plugin'), 409);
+            }
             return $id;
         }
-        $wpdb->insert($table, $row);
+        if (!$can_draft) {
+            wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+        }
+        if (!$wpdb->insert($table, $row)) {
+            wp_die(esc_html__('Could not save notification.', 'azure-plugin'), 500);
+        }
         return (int) $wpdb->insert_id;
-    }
-
-    private function mark_due_now($id) {
-        global $wpdb;
-        $wpdb->update($wpdb->prefix . 'azure_push_notifications', array(
-            'status' => 'scheduled',
-            'send_at' => current_time('mysql', true),
-            'last_subscription_id' => 0,
-        ), array('id' => (int) $id));
     }
 
     private function delete_notification($id) {
@@ -689,11 +718,14 @@ class Azure_Home_Screen {
         return $dt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 
-    private function vapid_keys() {
+    private function vapid_keys($create = false) {
         $public = get_option(self::VAPID_PUBLIC, '');
         $private = get_option(self::VAPID_PRIVATE, '');
         if ($public && $private) {
             return array('public' => $public, 'private' => $private);
+        }
+        if (!$create || !current_user_can('manage_options')) {
+            return null;
         }
         $keys = Azure_Web_Push::generate_vapid_keys();
         if (!$keys) {

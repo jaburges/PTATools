@@ -7,19 +7,32 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/../includes/class-selling-access.php';
+
+$can_manage_auction = Azure_Selling_Access::can_manage_auction();
+$can_display = Azure_Selling_Access::can_run_display();
+$can_extend = current_user_can('manage_options') || current_user_can('pta_auction_manage');
+$can_configure = current_user_can('manage_options');
+if ((!$can_manage_auction && !$can_display)
+    || (isset($_POST['azure_auction_display_toggle']) && !$can_display)
+    || (isset($_POST['azure_auction_extend_all']) && !$can_extend)
+    || (isset($_POST['azure_auction_display_layout']) && !$can_configure)) {
+    wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+}
+
 // Handle the "Auction Display Page" live toggle inline. Posts back to the
 // current admin URL so the user stays on this tab.
 $display_toggle_notice = '';
 if (
     isset($_POST['azure_auction_display_toggle'])
-    && current_user_can('manage_options')
+    && $can_display
     && check_admin_referer('azure_auction_display_toggle', 'azure_auction_display_nonce')
 ) {
     $new_live = !empty($_POST['auction_display_live']) ? true : false;
     Azure_Settings::update_setting('auction_display_live', $new_live);
     $display_toggle_notice = $new_live
         ? __('Auction display page is now LIVE — visible to the public.', 'azure-plugin')
-        : __('Auction display page is in preview mode — admins only.', 'azure-plugin');
+        : __('Auction display page is in preview mode — administrators and display operators only.', 'azure-plugin');
 }
 
 // Handle "Extend all auctions" bulk action. Updates _auction_bidding_end on
@@ -30,7 +43,7 @@ $extend_notice = '';
 $extend_summary = null;
 if (
     isset($_POST['azure_auction_extend_all'])
-    && current_user_can('manage_options')
+    && $can_extend
     && check_admin_referer('azure_auction_extend_all', 'azure_auction_extend_all_nonce')
 ) {
     $new_date = isset($_POST['azure_auction_extend_date']) ? sanitize_text_field($_POST['azure_auction_extend_date']) : '';
@@ -114,7 +127,7 @@ if (
 $display_layout_notice = '';
 if (
     isset($_POST['azure_auction_display_layout'])
-    && current_user_can('manage_options')
+    && $can_configure
     && check_admin_referer('azure_auction_display_layout', 'azure_auction_display_layout_nonce')
 ) {
     $card_scale = isset($_POST['auction_display_card_scale']) ? (int) $_POST['auction_display_card_scale'] : 80;
@@ -149,7 +162,7 @@ if ($auction_page instanceof WP_Post) {
 // the "extend all" form so the admin doesn't have to retype the auction
 // night every time.
 $current_common_end = '';
-if (class_exists('WooCommerce')) {
+if ($can_extend && class_exists('WooCommerce')) {
     global $wpdb;
     $current_common_end = (string) $wpdb->get_var(
         "SELECT pm.meta_value FROM {$wpdb->postmeta} pm
@@ -169,7 +182,7 @@ $prefill_time = $current_common_end ? date('H:i',   strtotime($current_common_en
 $active_auctions = 0;
 $staged_auctions = 0;
 $total_bids = 0;
-if (class_exists('WooCommerce')) {
+if ($can_manage_auction && class_exists('WooCommerce')) {
     global $wpdb;
     $bids_table = Azure_Database::get_table_name('auction_bids');
     if ($bids_table && $wpdb->get_var("SHOW TABLES LIKE '{$bids_table}'") === $bids_table) {
@@ -203,7 +216,7 @@ if (class_exists('WooCommerce')) {
 <?php endif; ?>
 
     <?php
-    if (class_exists('Azure_Home_Screen')) {
+    if ($can_configure && class_exists('Azure_Home_Screen')) {
         Azure_Home_Screen::render_module_switch('auction', __('Auction catalog and bidding.', 'azure-plugin'));
     }
     ?>
@@ -217,6 +230,7 @@ if (class_exists('WooCommerce')) {
 
     <?php if ($auction_enabled && class_exists('WooCommerce')) : ?>
     <div class="azure-module-content">
+        <?php if ($can_manage_auction): ?>
         <div class="azure-stat-row">
             <div class="azure-stat-box">
                 <span class="azure-stat-number"><?php echo (int) $active_auctions; ?></span>
@@ -233,6 +247,7 @@ if (class_exists('WooCommerce')) {
         </div>
 
         <div class="azure-action-row">
+            <?php if (current_user_can('edit_products')): ?>
             <a href="<?php echo admin_url('post-new.php?post_type=product'); ?>" class="button button-primary">
                 <span class="dashicons dashicons-plus-alt"></span> <?php _e('Add New Product', 'azure-plugin'); ?>
             </a>
@@ -241,6 +256,7 @@ if (class_exists('WooCommerce')) {
             </a>
 
             <?php
+            endif;
             if (class_exists('Azure_Auction_Winners_Report')) {
                 $azure_bulk_resend_count_pre = method_exists('Azure_Auction_Winners_Report', 'get_unpaid_auction_order_ids')
                     ? count((new Azure_Auction_Winners_Report())->get_unpaid_auction_order_ids())
@@ -270,9 +286,12 @@ if (class_exists('WooCommerce')) {
             }
             ?>
         </div>
+        <?php if (current_user_can('edit_products')): ?>
         <p class="description"><?php _e('Create a product and select "Auction" as the product type. Set bidding end date/time, optional Buy It Now price, and require immediate payment.', 'azure-plugin'); ?></p>
+        <?php endif; ?>
 
         <hr style="margin: 24px 0;" />
+        <?php endif; ?>
 
         <div class="azure-auction-display-panel">
             <h2 style="margin-top: 0;"><span class="dashicons dashicons-screenoptions"></span> <?php _e('Auction Night Display Page', 'azure-plugin'); ?></h2>
@@ -292,7 +311,7 @@ if (class_exists('WooCommerce')) {
                 <?php if ($display_live) : ?>
                     <span style="color: #1a7f37; font-weight: 600;"><?php _e('LIVE — visible to the public', 'azure-plugin'); ?></span>
                 <?php else : ?>
-                    <span style="color: #b26100; font-weight: 600;"><?php _e('Preview — admins only (public sees "Coming soon")', 'azure-plugin'); ?></span>
+                    <span style="color: #b26100; font-weight: 600;"><?php _e('Preview — administrators and display operators only (public sees "Coming soon")', 'azure-plugin'); ?></span>
                 <?php endif; ?>
             </p>
 
@@ -304,6 +323,7 @@ if (class_exists('WooCommerce')) {
                 <input type="text" readonly value="[auction-display]" onclick="this.select();" style="font-family: monospace; width: 220px;" />
             </p>
 
+            <?php if ($can_display): ?>
             <form method="post" style="margin-top: 16px;">
                 <?php wp_nonce_field('azure_auction_display_toggle', 'azure_auction_display_nonce'); ?>
                 <input type="hidden" name="azure_auction_display_toggle" value="1" />
@@ -322,6 +342,8 @@ if (class_exists('WooCommerce')) {
                 </p>
             </form>
 
+            <?php endif; ?>
+            <?php if ($can_extend): ?>
             <hr style="margin: 18px 0;" />
 
             <h3 style="margin: 0 0 6px;"><?php _e('Extend All Auctions', 'azure-plugin'); ?></h3>
@@ -368,6 +390,8 @@ if (class_exists('WooCommerce')) {
                 </p>
             </form>
 
+            <?php endif; ?>
+            <?php if ($can_configure): ?>
             <hr style="margin: 18px 0;" />
 
             <h3 style="margin: 0 0 6px;"><?php _e('Display Layout (projector / TV)', 'azure-plugin'); ?></h3>
@@ -433,10 +457,11 @@ if (class_exists('WooCommerce')) {
                     <button type="submit" class="button button-primary"><?php _e('Save layout settings', 'azure-plugin'); ?></button>
                 </p>
             </form>
+            <?php endif; ?>
         </div>
 
         <?php
-        if (class_exists('Azure_Auction_Winners_Report')) {
+        if ($can_manage_auction && class_exists('Azure_Auction_Winners_Report')) {
             $azure_winners_report = new Azure_Auction_Winners_Report();
             $azure_winner_rows    = $azure_winners_report->get_ended_auction_rows();
             $azure_winner_totals  = Azure_Auction_Winners_Report::compute_totals($azure_winner_rows);
@@ -523,8 +548,10 @@ if (class_exists('WooCommerce')) {
                                     <?php echo $r['winning_amount'] !== null ? wp_kses_post(wc_price($r['winning_amount'])) : '—'; ?>
                                 </td>
                                 <td>
-                                    <?php if ($order_link): ?>
+                                    <?php if ($order_link && current_user_can('edit_shop_orders')): ?>
                                         <a href="<?php echo esc_url($order_link); ?>">#<?php echo (int) $r['order_id']; ?></a>
+                                    <?php elseif ($r['order_id']): ?>
+                                        #<?php echo (int) $r['order_id']; ?>
                                     <?php else: ?>
                                         —
                                     <?php endif; ?>
@@ -542,7 +569,7 @@ if (class_exists('WooCommerce')) {
                                     <?php
                                     $resend_oid       = (int) $r['order_id'];
                                     $resend_last_sent = $resend_oid ? Azure_Auction_Winners_Report::get_invoice_resent_at($resend_oid) : '';
-                                    if ($resend_oid) {
+                                    if ($resend_oid && (Azure_Selling_Access::can_manage_shop() || in_array($resend_oid, $azure_unpaid_order_ids, true))) {
                                         $resend_confirm = sprintf(
                                             "Resend WooCommerce invoice email for order #%d (%s)?",
                                             $resend_oid,
@@ -614,7 +641,11 @@ if (class_exists('WooCommerce')) {
                 ?>
                     <div class="azure-te-card" style="border:1px solid #ccd0d4; background:#fff; padding:14px 18px; margin:14px 0; border-radius:4px;">
                         <h3 style="margin-top:0;">
+                            <?php if (current_user_can('edit_post', $te['product_id'])): ?>
                             <a href="<?php echo esc_url(get_edit_post_link($te['product_id'])); ?>"><?php echo esc_html($te['title']); ?></a>
+                            <?php else: ?>
+                            <?php echo esc_html($te['title']); ?>
+                            <?php endif; ?>
                             <span style="color:#888;font-size:13px;font-weight:normal;">#<?php echo (int) $te['product_id']; ?></span>
                             <span style="color:#888;font-size:13px;font-weight:normal;margin-left:8px;"><?php echo esc_html($te['ended_at']); ?> · <?php echo esc_html($te['auction_status']); ?></span>
                         </h3>
@@ -657,7 +688,7 @@ if (class_exists('WooCommerce')) {
                                         <td><strong><?php echo esc_html($place_labels[$position]); ?></strong></td>
                                         <?php if ($bidder): ?>
                                             <td>
-                                                <?php if ($u): ?>
+                                                <?php if ($u && current_user_can('edit_user', $u->ID)): ?>
                                                     <a href="<?php echo esc_url(get_edit_user_link($u->ID)); ?>"><?php echo esc_html($bidder['name']); ?></a>
                                                     <div style="color:#888;font-size:12px;"><?php echo esc_html($bidder['login']); ?></div>
                                                 <?php else: ?>
@@ -669,7 +700,11 @@ if (class_exists('WooCommerce')) {
                                             <td><?php echo esc_html($bidder['last_bid_at']); ?></td>
                                             <td>
                                                 <?php if (!empty($stored['order_id'])): ?>
+                                                    <?php if (current_user_can('edit_shop_orders')): ?>
                                                     <a href="<?php echo esc_url(Azure_Auction_Winners_Report::order_edit_url($stored['order_id'])); ?>">#<?php echo (int) $stored['order_id']; ?></a>
+                                                    <?php else: ?>
+                                                    #<?php echo (int) $stored['order_id']; ?>
+                                                    <?php endif; ?>
                                                     <div style="color:#888;font-size:12px;"><?php echo esc_html($stored['created_at']); ?></div>
                                                 <?php else: ?>
                                                     <em style="color:#888;"><?php _e('not yet created', 'azure-plugin'); ?></em>
@@ -690,7 +725,7 @@ if (class_exists('WooCommerce')) {
                                                 <?php else: ?>
                                                     <em style="color:#888;"><?php _e('not yet sent', 'azure-plugin'); ?></em>
                                                 <?php endif; ?>
-                                                <?php if (!empty($stored['order_id'])):
+                                                <?php if (!empty($stored['order_id']) && (Azure_Selling_Access::can_manage_shop() || in_array((int) $stored['order_id'], $azure_unpaid_order_ids, true))):
                                                     $te_resend_oid   = (int) $stored['order_id'];
                                                     $te_resent_at    = Azure_Auction_Winners_Report::get_invoice_resent_at($te_resend_oid);
                                                     $te_resend_label = sprintf(

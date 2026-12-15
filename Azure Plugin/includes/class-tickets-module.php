@@ -188,20 +188,14 @@ class Azure_Tickets_Module {
         }
         
         // Check-in page assets
-        if (strpos($hook, 'tickets-checkin') !== false) {
+        if (strpos($hook, 'tickets-checkin') !== false
+            || ($tab === '' && !self::can_manage_sales() && !current_user_can('pta_ticket_seats')
+                && (self::can_scan_all() || current_user_can('pta_ticket_scan')))) {
             wp_enqueue_script(
                 'html5-qrcode',
                 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js',
                 array(),
                 '2.3.8',
-                true
-            );
-            
-            wp_enqueue_script(
-                'azure-tickets-checkin',
-                AZURE_PLUGIN_URL . 'js/tickets-checkin.js',
-                array('jquery', 'html5-qrcode'),
-                AZURE_PLUGIN_VERSION,
                 true
             );
         }
@@ -492,13 +486,52 @@ class Azure_Tickets_Module {
         return strlen($code) <= 20 ? $code : '';
     }
 
+    public static function can_manage_sales() {
+        return current_user_can('manage_options') || current_user_can('manage_woocommerce');
+    }
+
+    public static function can_scan_all() {
+        return current_user_can('manage_options') || current_user_can('scan_tickets');
+    }
+
+    public static function can_scan($product_id) {
+        return self::can_scan_all() || self::assigned_performance($product_id, 'pta_ticket_scan');
+    }
+
+    public static function can_manage_seats($product_id) {
+        return self::can_manage_sales() || self::assigned_performance($product_id, 'pta_ticket_seats');
+    }
+
+    /**
+     * A performance (including a variation) needs its own _ticket_event_id.
+     * Never infer the event from its title, parent product or venue. If the
+     * link changed after issue, reconcile the ticket rows before delegating.
+     */
+    private static function assigned_performance($product_id, $operation) {
+        global $wpdb;
+        if (!current_user_can($operation) || !class_exists('Azure_Event_CPT')
+            || !Azure_Tickets_Config::is_performance($product_id)) {
+            return false;
+        }
+        $event_id = Azure_Tickets_Config::event_id($product_id);
+        if (!Azure_Event_CPT::assigned_to_current_user($event_id, $operation)) {
+            return false;
+        }
+        $conflicts = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM {$wpdb->prefix}azure_tickets WHERE product_id = %d AND event_id IS NOT NULL AND event_id <> %d",
+            $product_id, $event_id
+        ));
+        return (string) $conflicts === '0';
+    }
+
     /**
      * AJAX: Check in a ticket
      */
     public function ajax_checkin() {
         check_ajax_referer('azure_tickets_nonce', 'nonce');
         
-        if (!current_user_can('scan_tickets')) {
+        $product_id = absint($_POST['product_id'] ?? 0);
+        if (!self::can_scan($product_id)) {
             wp_send_json_error(array('message' => 'Permission denied'));
         }
         
@@ -513,7 +546,7 @@ class Azure_Tickets_Module {
             $ticket_code
         ));
 
-        if (!$ticket) {
+        if (!$ticket || ($product_id && (int) $ticket->product_id !== $product_id)) {
             wp_send_json_error(array('message' => 'Ticket not found', 'status' => 'invalid'));
         }
         
@@ -559,19 +592,16 @@ class Azure_Tickets_Module {
                 'code' => $ticket->ticket_code,
                 'attendee' => $ticket->attendee_name,
                 'event' => $product ? $product->get_name() : 'Unknown Event',
-                'seat' => Azure_Tickets_Config::ticket_seat_label($ticket)
+                'seat' => self::can_scan_all() ? Azure_Tickets_Config::ticket_seat_label($ticket) : ''
             )
         ));
     }
     
     /**
-     * AJAX: Validate ticket without checking in
-     */
-    /**
      * The order's ticket email in the browser, exactly as the buyer would get it.
      */
     public function ajax_email_preview() {
-        if (!current_user_can('manage_woocommerce')) {
+        if (!self::can_manage_sales()) {
             wp_die(esc_html__('You can\'t preview ticket emails.', 'azure-plugin'), '', array('response' => 403));
         }
         check_admin_referer('pta_ticket_email_preview');
@@ -588,10 +618,8 @@ class Azure_Tickets_Module {
     public function ajax_validate_ticket() {
         check_ajax_referer('azure_tickets_nonce', 'nonce');
 
-        // Same gate as check-in: the response carries attendee name, event and
-        // seat, so a nonce alone would let any logged-in user look up any
-        // ticket by code.
-        if (!current_user_can('scan_tickets')) {
+        // A delegated scanner can admit a ticket but cannot browse by code.
+        if (!self::can_scan_all()) {
             wp_send_json_error(array('message' => 'Permission denied'));
         }
 
@@ -629,6 +657,9 @@ class Azure_Tickets_Module {
      * Add dashboard widget
      */
     public function add_dashboard_widget() {
+        if (!self::can_manage_sales()) {
+            return;
+        }
         wp_add_dashboard_widget(
             'azure_tickets_stats',
             __('Event Tickets', 'azure-plugin'),
@@ -640,6 +671,9 @@ class Azure_Tickets_Module {
      * Render dashboard widget
      */
     public function render_dashboard_widget() {
+        if (!self::can_manage_sales()) {
+            return;
+        }
         global $wpdb;
         
         $tickets_table = $wpdb->prefix . 'azure_tickets';
@@ -793,10 +827,12 @@ class Azure_Tickets_Module {
                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-tickets'); ?>" class="button button-small">
                     <?php _e('View Dashboard', 'azure-plugin'); ?>
                 </a>
+                <?php if (self::can_scan_all() || current_user_can('pta_ticket_scan')): ?>
                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-tickets-checkin'); ?>" class="button button-small button-primary" style="float:right;">
                     <span class="dashicons dashicons-smartphone" style="font-size:14px;line-height:1.5;"></span>
                     <?php _e('Check-in', 'azure-plugin'); ?>
                 </a>
+                <?php endif; ?>
             </div>
         </div>
         <?php

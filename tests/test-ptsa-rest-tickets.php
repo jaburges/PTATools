@@ -29,6 +29,28 @@ function get_the_title($id) { return $id === 900 ? 'Wilder Gym' : ''; }
 function wc_get_product($id) { return PRT::$products[$id] ?? null; }
 function wc_get_products($args) { return array_keys(PRT::$products); }
 function current_user_can($cap) { return in_array($cap, PRT::$caps, true); }
+function get_post($id) {
+    return in_array($id, array(71, 72), true)
+        ? (object) array('ID' => $id, 'post_type' => 'pta_event', 'post_status' => 'publish', 'post_author' => $id === 71 ? 7 : 8)
+        : null;
+}
+function apply_filters($hook, $value, ...$args) { return $value; }
+function mysql2date($format, $date) { return wp_date($format, strtotime($date)); }
+function absint($v) { return abs((int) $v); }
+function wp_unslash($v) { return $v; }
+function check_ajax_referer(...$args) { return true; }
+function wp_send_json_error($data) { throw new RuntimeException('denied', 403); }
+function wp_send_json_success($data) { throw new RuntimeException('accepted', 200); }
+function prt_ajax_scan($code, $performance) {
+    $_POST = array('ticket_code' => $code, 'product_id' => $performance);
+    $module = (new ReflectionClass(Azure_Tickets_Module::class))->newInstanceWithoutConstructor();
+    try {
+        $module->ajax_checkin();
+    } catch (RuntimeException $e) {
+        return $e->getCode();
+    }
+    return 0;
+}
 
 class WP_REST_Request implements ArrayAccess {
     private $params; private $json; private $headers;
@@ -56,7 +78,9 @@ class PRT {
     public static $caps = array();
 }
 
+require_once AZURE_PLUGIN_PATH . 'includes/class-event-cpt.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-tickets-layout.php';
+require_once AZURE_PLUGIN_PATH . 'includes/class-tickets-inventory.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-tickets-config.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-tickets-module.php';
 require_once AZURE_PLUGIN_PATH . 'includes/class-tickets-checkin.php';
@@ -133,6 +157,9 @@ $gate = PRT::$routes['ptsa/v1/tickets/checkin']['permission_callback'];
 $t->check($gate(new WP_REST_Request()) === true && PRT::$signed_in_checks === 1, 'check-in without a door token falls through to the app sign-in');
 
 // ── Performance list ───────────────────────────────────────────────────
+$t->check($R::list_performances(new WP_REST_Request()) instanceof WP_Error, 'sign-in alone does not list performances or PINs');
+$t->check($R::get_performance(new WP_REST_Request(array('id' => $FRI))) instanceof WP_Error, 'sign-in alone cannot read the door list');
+PRT::$caps = array('scan_tickets');
 $list = $R::list_performances(new WP_REST_Request());
 $t->equals(array($FRI, $SAT), array_column($list, 'id'), 'upcoming performances only (not last spring, not the hoodie), earliest first');
 $t->equals('Fri 13 Nov, 7:00pm', $list[0]['when'], 'with the time in the site timezone');
@@ -233,6 +260,46 @@ $t->check(!isset($r['performance']['stats']) && !isset($r['performance']['door_p
 $t->equals($fri_start + 8 * HOUR_IN_SECONDS, $r['expires_at'], 'and it lasts until 8 hours after the start');
 $fri_token = $r['token'];
 
+// Delegated check-in is per linked performance, without global lookup, PINs or undo.
+PRT::$caps = array('pta_ticket_scan');
+$t->equals(array(), $R::list_performances(new WP_REST_Request()), 'unlinked performances are not delegated');
+WP_Shim::$post_meta[$FRI]['_ticket_event_id'] = 71;
+WP_Shim::$post_meta[$SAT]['_ticket_event_id'] = 72;
+$assigned = $R::list_performances(new WP_REST_Request());
+$t->equals(array($FRI), array_column($assigned, 'id'), 'only the assigned performance is visible');
+$t->check(!isset($assigned[0]['door_pin']), 'delegation does not disclose the door PIN');
+$t->check($R::get_performance(new WP_REST_Request(array('id' => $FRI))) instanceof WP_Error, 'scanner cannot browse ticket holders');
+$t->check($R::undo(new WP_REST_Request(array('id' => 1))) instanceof WP_Error, 'scanner cannot undo');
+$t->check($look('FRIAAAAAA2', $FRI) instanceof WP_Error, 'scanner cannot look up by code');
+$t->check($scan('SATAAAAAA2', $SAT) instanceof WP_Error, 'no check-in for an unrelated performance');
+$r = $scan('SATAAAAAA2', $FRI);
+$t->check($r['status'] === 'not_found' && !isset($r['ticket']), 'a foreign code cannot reveal its attendee or event');
+$ticket('FRIDDDDDD5', $FRI, 'E', 2, 'Assigned');
+$r = $scan('FRIDDDDDD5', $FRI);
+$t->check($r['success'] && !isset($r['ticket']['checked_in_by']) && !isset($r['stats']), 'assigned check-in succeeds with limited data');
+$t->check(!Azure_Tickets_Module::can_manage_seats($FRI), 'check-in does not grant seating');
+$t->equals(403, prt_ajax_scan('SATAAAAAA2', 0), 'delegated web scanner cannot request all events');
+$t->equals(403, prt_ajax_scan('SATAAAAAA2', $FRI), 'web check-in validates the actual ticket against the selector');
+$t->equals(403, prt_ajax_scan('SATAAAAAA2', $SAT), 'web check-in cannot select another event');
+$t->equals('active', $wpdb->get_var("SELECT status FROM wp_azure_tickets WHERE ticket_code = 'SATAAAAAA2'"), 'rejected requests do not change the ticket');
+$ticket('FRIEEEEEX6', $FRI, 'E', 3, 'Assigned Web');
+$t->equals(200, prt_ajax_scan('FRIEEEEEX6', $FRI), 'web check-in admits an assigned ticket');
+PRT::$caps = array('pta_ticket_seats');
+$t->check(Azure_Tickets_Module::can_manage_seats($FRI) && !Azure_Tickets_Module::can_manage_seats($SAT), 'seating is scoped to assigned performances');
+$map = $R::get_seats(new WP_REST_Request(array('id' => $FRI)));
+$t->check(!empty($map['orders']) && !isset($map['performance']['door_pin'])
+    && !array_intersect(array('email', 'phone', 'url'), array_keys($map['orders'][0])), 'delegated map omits contacts, order links and PIN');
+$t->check($R::get_seats(new WP_REST_Request(array('id' => $SAT))) instanceof WP_Error, 'unassigned seat map is denied');
+$t->check($scan('FRIAAAAAA2', $FRI) instanceof WP_Error, 'seating is not check-in');
+$wpdb->exec("UPDATE wp_azure_tickets SET event_id = 72 WHERE ticket_code = 'FRIDDDDDD5'");
+$t->check(!Azure_Tickets_Module::can_manage_seats($FRI), 'a conflicting ticket event blocks delegation');
+$wpdb->exec("UPDATE wp_azure_tickets SET event_id = 71 WHERE ticket_code = 'FRIDDDDDD5'");
+PRT::$caps = array('manage_woocommerce');
+$t->check(Azure_Tickets_Module::can_manage_seats($SAT), 'WooCommerce retains global seating');
+PRT::$caps = array('manage_options');
+$t->check(Azure_Tickets_Module::can_manage_seats($SAT) && Azure_Tickets_Module::can_scan($SAT), 'administrator retains all seats and scanning');
+PRT::$caps = array();
+
 $r = $open('135790');
 $t->check($r instanceof WP_Error, 'Saturday\'s PIN does not open on Friday evening; its window starts 12 hours before Saturday\'s show');
 
@@ -244,6 +311,8 @@ $checks = PRT::$signed_in_checks;
 $t->check($door($fri_token) === true && PRT::$signed_in_checks === $checks, 'a door token passes without the app sign-in');
 
 PRT::$user = 0;
+$r = $look('SATAAAAAA2', $FRI);
+$t->check($r['status'] === 'not_found' && !isset($r['ticket']), 'a door token does not disclose another performance\'s ticket');
 $r = $look('SATAAAAAA2', $SAT);
 $t->check($r instanceof WP_Error && $r->get_error_code() === 'ptsa_tickets_door_scope', 'a Friday door token cannot scan for Saturday');
 $r = $scan('FRIBBBBBB3', $FRI);

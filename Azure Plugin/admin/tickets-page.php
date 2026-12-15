@@ -7,16 +7,28 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-$settings = Azure_Settings::get_all_settings();
-
-// Get current tab
-$current_tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'dashboard';
+$ticket_admin = current_user_can('manage_options');
+$module_loaded = class_exists('Azure_Tickets_Module') && class_exists('Azure_Tickets_Layout');
+$sales = $ticket_admin || ($module_loaded && Azure_Tickets_Module::can_manage_sales());
+// The sidebar uses one Tickets destination even for scanner-only accounts.
+if ($module_loaded && !$sales && !current_user_can('pta_ticket_seats') && !isset($_GET['tab'])
+    && !isset($_POST['tickets_settings_nonce']) && (Azure_Tickets_Module::can_scan_all() || current_user_can('pta_ticket_scan'))) {
+    include AZURE_PLUGIN_PATH . 'admin/tickets-checkin.php';
+    return;
+}
+$current_tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : ($sales ? 'dashboard' : 'assign');
+if (!$ticket_admin && (!$module_loaded || (!$sales && !current_user_can('pta_ticket_seats'))
+    || !in_array($current_tab, $sales ? array('dashboard', 'tickets', 'assign', 'visualizer') : array('assign', 'visualizer'), true)
+    || isset($_POST['tickets_settings_nonce']))) {
+    wp_die(esc_html__('You cannot access this ticket page.', 'azure-plugin'), 403);
+}
+$settings = $ticket_admin ? Azure_Settings::get_all_settings() : array();
 
 global $wpdb;
 $tickets_table = $wpdb->prefix . 'azure_tickets';
 
 // Check if tables exist
-$tables_exist = $wpdb->get_var("SHOW TABLES LIKE '{$tickets_table}'") === $tickets_table;
+$tables_exist = $sales && $wpdb->get_var("SHOW TABLES LIKE '{$tickets_table}'") === $tickets_table;
 
 // Get stats
 $stats = array(
@@ -36,7 +48,7 @@ if ($tables_exist) {
 }
 
 // Handle form submissions
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tickets_settings_nonce'])) {
+if ($ticket_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tickets_settings_nonce'])) {
     if (wp_verify_nonce($_POST['tickets_settings_nonce'], 'tickets_settings')) {
         // Save Apple Wallet settings
         if (isset($_POST['apple_wallet_pass_type_id'])) {
@@ -74,8 +86,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tickets_settings_nonc
     }
 }
 
-// The tabs need the module's classes, which only load while it is on.
-$module_loaded = class_exists('Azure_Tickets_Module') && class_exists('Azure_Tickets_Layout');
 ?>
 
 <div class="wrap azure-tickets-page">
@@ -85,6 +95,7 @@ $module_loaded = class_exists('Azure_Tickets_Module') && class_exists('Azure_Tic
     </h1>
     
     <!-- Module Toggle -->
+    <?php if ($ticket_admin): ?>
     <div class="module-status-section">
         <div class="module-toggle-card">
             <div class="module-info">
@@ -101,6 +112,7 @@ $module_loaded = class_exists('Azure_Tickets_Module') && class_exists('Azure_Tic
         </div>
     </div>
     
+    <?php endif; ?>
     <?php if (!$module_loaded): ?>
     <div class="notice notice-info inline">
         <p>
@@ -112,27 +124,35 @@ $module_loaded = class_exists('Azure_Tickets_Module') && class_exists('Azure_Tic
     
     <!-- Tab Navigation -->
     <nav class="nav-tab-wrapper">
+        <?php if ($sales): ?>
         <a href="?page=azure-plugin-tickets&tab=dashboard" class="nav-tab <?php echo $current_tab === 'dashboard' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-dashboard"></span> <?php _e('Dashboard', 'azure-plugin'); ?>
         </a>
+        <?php if ($ticket_admin): ?>
         <a href="?page=azure-plugin-tickets&tab=venues" class="nav-tab <?php echo $current_tab === 'venues' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-admin-home"></span> <?php _e('Venues', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
         <a href="?page=azure-plugin-tickets&tab=tickets" class="nav-tab <?php echo $current_tab === 'tickets' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-tickets-alt"></span> <?php _e('Tickets', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
         <a href="?page=azure-plugin-tickets&tab=assign" class="nav-tab <?php echo $current_tab === 'assign' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-groups"></span> <?php _e('Assign seats', 'azure-plugin'); ?>
         </a>
         <a href="?page=azure-plugin-tickets&tab=visualizer" class="nav-tab <?php echo $current_tab === 'visualizer' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-visibility"></span> <?php _e('Visualizer', 'azure-plugin'); ?>
         </a>
+        <?php if (Azure_Tickets_Module::can_scan_all() || current_user_can('pta_ticket_scan')): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-tickets-checkin'); ?>" class="nav-tab <?php echo $current_tab === 'checkin' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-smartphone"></span> <?php _e('Check-in', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($ticket_admin): ?>
         <a href="?page=azure-plugin-tickets&tab=settings" class="nav-tab <?php echo $current_tab === 'settings' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-admin-settings"></span> <?php _e('Settings', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
     </nav>
     
     <div class="tab-content">
@@ -261,6 +281,7 @@ $module_loaded = class_exists('Azure_Tickets_Module') && class_exists('Azure_Tic
 }
 </style>
 
+<?php if ($ticket_admin): ?>
 <script>
 jQuery(document).ready(function($) {
     // Module toggle
@@ -294,4 +315,5 @@ jQuery(document).ready(function($) {
     });
 });
 </script>
+<?php endif; ?>
 

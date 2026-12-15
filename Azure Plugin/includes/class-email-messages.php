@@ -387,7 +387,7 @@ HTML;
         if (empty($_POST['azure_email_messages_save']) && empty($_POST['azure_email_message_reset'])) {
             return;
         }
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_message_templates')) {
             return;
         }
         check_admin_referer('azure_email_messages');

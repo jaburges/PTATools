@@ -1,30 +1,17 @@
 <?php
-/**
- * Calendar > Config tab
- *
- * Single landing page for everything a calendar admin has to wire up
- * before the Embed and Sync tabs become useful:
- *
- *   1. Microsoft 365 connection — the M365 account that signs in,
- *      the shared mailbox whose calendars we read, the Authenticate
- *      / Re-auth / Revoke buttons, and a clear status badge.
- *   2. Azure App credentials — either inherited from the global
- *      "Common Credentials" or overridden per-calendar. Includes the
- *      same Test Credentials affordance as the global Config page.
- *   3. Sync defaults — frequency + date window used by the global
- *      cron when at least one mapping has sync_enabled=1.
- *
- * Per-calendar display defaults (timezone, view, theme, cache) stay
- * on the Embed tab because they affect rendering, not connection.
- *
- * @package AzurePlugin
- * @since   3.115
- */
-
+/** Calendar settings: shared sign-in, mailboxes, event store, credentials and sync defaults. */
 if (!defined('ABSPATH')) {
     exit;
 }
 
+if (!current_user_can('manage_options')) {
+    wp_die(esc_html__('Only administrators can change Calendar settings.', 'azure-plugin'), 403);
+}
+// Older System → Config bookmarks must not post Calendar forms to System.
+if (isset($GLOBALS['azure_system_tab'])) {
+    echo '<p><a class="button" href="' . esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=settings')) . '">' . esc_html__('Open Calendar settings', 'azure-plugin') . '</a></p>';
+    return;
+}
 $settings = Azure_Settings::get_all_settings();
 
 $use_common      = (bool) ($settings['use_common_credentials'] ?? true);
@@ -34,7 +21,6 @@ $cal_user_email  = class_exists('Azure_Calendar_Connections')
 $cal_mailboxes   = class_exists('Azure_Calendar_Connections')
     ? Azure_Calendar_Connections::mailboxes()
     : array_filter(array((string) ($settings['calendar_embed_mailbox_email'] ?? '')));
-$cal_mailbox     = $cal_mailboxes[0] ?? '';
 $cal_module_on   = !empty($settings['enable_calendar']);
 
 $cal_creds = class_exists('Azure_Settings') ? Azure_Settings::get_credentials('calendar') : array(
@@ -42,16 +28,6 @@ $cal_creds = class_exists('Azure_Settings') ? Azure_Settings::get_credentials('c
     'client_secret' => '',
     'tenant_id'     => '',
 );
-
-$cal_authenticated = false;
-if ($cal_module_on && $cal_user_email && class_exists('Azure_Calendar_Auth')) {
-    try {
-        $auth_check        = new Azure_Calendar_Auth();
-        $cal_authenticated = (bool) $auth_check->has_valid_user_token($cal_user_email);
-    } catch (\Throwable $e) {
-        $cal_authenticated = false;
-    }
-}
 
 $show_auth_success = isset($_GET['auth']) && $_GET['auth'] === 'success';
 
@@ -100,6 +76,8 @@ if (!in_array($event_source, array('tribe', 'pta'), true)) {
         </div>
     <?php endif; ?>
 
+
+    <?php include AZURE_PLUGIN_PATH . 'admin/calendar-connection-page.php'; ?>
     <!-- =========================================================
          0) Event store — PTA Tools, TEC, or both while migrating
          ========================================================= -->
@@ -189,35 +167,14 @@ if (!in_array($event_source, array('tribe', 'pta'), true)) {
     <div class="azure-card">
         <h2 style="display:flex; align-items:center; gap:8px;">
             <span class="dashicons dashicons-admin-network"></span>
-            <?php esc_html_e('Microsoft 365 Connection', 'azure-plugin'); ?>
+
+            <?php esc_html_e('Shared mailboxes', 'azure-plugin'); ?>
         </h2>
         <p class="description">
-            <?php esc_html_e('The shared mailboxes whose calendars the Embed, Sync and Series tabs use. The Microsoft account that reads and writes them is the one shared sign-in connected on Calendar → Series. Use a separate shared mailbox (not an M365 Group) for any calendar that people need to invite, e.g. math@.', 'azure-plugin'); ?>
+            <?php esc_html_e('Use a separate shared mailbox (not an M365 Group) for each calendar that accepts invitations.', 'azure-plugin'); ?>
         </p>
-
+        <input type="hidden" id="calendar_embed_user_email" value="<?php echo esc_attr($cal_user_email); ?>">
         <table class="form-table">
-            <tr>
-                <th scope="row"><?php esc_html_e('Microsoft sign-in', 'azure-plugin'); ?></th>
-                <td>
-                    <?php
-                    $shared = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Series_Auth::connection() : array('status' => 'disconnected', 'account' => '');
-                    $shared_mode = class_exists('Azure_Calendar_Series_Auth') ? Azure_Calendar_Series_Auth::mode() : 'delegated';
-                    $series_url = admin_url('admin.php?page=azure-plugin-calendar&tab=series');
-                    ?>
-                    <?php if ($shared_mode === 'app'): ?>
-                        <strong><?php esc_html_e('App-only (application permission)', 'azure-plugin'); ?></strong>
-                    <?php elseif ($shared['status'] === 'connected'): ?>
-                        <span style="color:#1f6e2a;font-weight:600;"><?php echo esc_html(sprintf(__('Connected as %s', 'azure-plugin'), $shared['account'])); ?></span>
-                    <?php elseif ($shared['status'] === 'needs_reconnect'): ?>
-                        <span style="color:#b32d2e;font-weight:600;"><?php esc_html_e('Needs reconnecting', 'azure-plugin'); ?></span>
-                    <?php else: ?>
-                        <span style="color:#b32d2e;font-weight:600;"><?php esc_html_e('Not connected', 'azure-plugin'); ?></span>
-                    <?php endif; ?>
-                    — <a href="<?php echo esc_url($series_url); ?>"><?php esc_html_e('Manage on Calendar → Series', 'azure-plugin'); ?></a>
-                    <p class="description"><?php esc_html_e('Calendar sync, embeds and recurring series all use this one shared sign-in. The older per-user sign-in on this page is retired.', 'azure-plugin'); ?></p>
-                    <input type="hidden" id="calendar_embed_user_email" value="<?php echo esc_attr($cal_user_email); ?>">
-                </td>
-            </tr>
             <tr>
                 <th scope="row">
                     <label for="calendar-mailbox-list"><?php esc_html_e('Shared mailboxes', 'azure-plugin'); ?></label>
@@ -244,20 +201,11 @@ if (!in_array($event_source, array('tribe', 'pta'), true)) {
                         </button>
                     </p>
                     <p class="description"><?php esc_html_e('Each address is a shared mailbox the signed-in account can access. Secondary calendars inside one mailbox stay here; inviteable calendars (Math Adventures) need their own mailbox.', 'azure-plugin'); ?></p>
-                    <input type="hidden" id="calendar_embed_mailbox_email" value="<?php echo esc_attr($cal_mailbox); ?>">
                     <button type="button" class="button button-primary" id="save-calendar-emails" style="margin-top:6px;" <?php disabled(!$cal_module_on); ?>>
                         <span class="dashicons dashicons-saved"></span> <?php esc_html_e('Save Connection', 'azure-plugin'); ?>
                     </button>
                 </td>
             </tr>
-            <?php if ($cal_authenticated): ?>
-            <tr>
-                <th scope="row"><?php esc_html_e('Old sign-in', 'azure-plugin'); ?></th>
-                <td>
-                    <p class="description"><?php echo esc_html(sprintf(__('The retired per-user sign-in (%s) is no longer used by the Calendar module. Its stored token is shared with the Email module, so it is left in place.', 'azure-plugin'), $cal_user_email)); ?></p>
-                </td>
-            </tr>
-            <?php endif; ?>
         </table>
     </div>
 
@@ -363,7 +311,7 @@ if (!in_array($event_source, array('tribe', 'pta'), true)) {
             <?php esc_html_e('Sync Defaults', 'azure-plugin'); ?>
         </h2>
         <p class="description">
-            <?php esc_html_e('These defaults drive the global Outlook → WordPress cron when at least one mapping has Sync enabled. Per-mapping schedules on the Sync tab override the global cadence.', 'azure-plugin'); ?>
+            <?php esc_html_e('These defaults drive the global Outlook → WordPress cron when at least one mapping has Sync enabled. Per-mapping schedules under Sync & mappings override the global cadence.', 'azure-plugin'); ?>
         </p>
         <form method="post" action="">
             <?php wp_nonce_field('azure_plugin_settings'); ?>
@@ -480,52 +428,9 @@ jQuery(function ($) {
         });
     });
 
-    $('#calendar-auth, #calendar-reauth').on('click', function () {
-        var $btn = $(this);
-        var userEmail = $('#calendar_embed_user_email').val();
-        if (!userEmail) { alert('Save your M365 account email first.'); return; }
-        $btn.prop('disabled', true).html('<span class="spinner is-active" style="float:none;margin:0 6px 0 0;"></span> Redirecting...');
-        $.post(ajaxUrl, {
-            action: 'azure_calendar_embed_authorize',
-            user_email: userEmail,
-            nonce: nonce
-        }).done(function (resp) {
-            if (resp && resp.success && resp.data && resp.data.auth_url) {
-                window.location.href = resp.data.auth_url;
-            } else {
-                alert('Failed to start authorization: ' + (resp && resp.data ? resp.data : 'Unknown error'));
-                $btn.prop('disabled', false).html('<span class="dashicons dashicons-admin-network"></span> Authenticate Calendar');
-            }
-        }).fail(function () {
-            alert('Network error starting authorization.');
-            $btn.prop('disabled', false).html('<span class="dashicons dashicons-admin-network"></span> Authenticate Calendar');
-        });
-    });
-
     $('input[name="pta_calendar_owner"]').on('change', function () {
         $('.azure-event-store-reader').toggle($(this).val() === 'both');
     });
 
-    $('#revoke-calendar-auth').on('click', function () {
-        if (!window.confirm('Remove the tokens from the retired per-user calendar sign-in? Sync and embeds use the shared sign-in and are not affected.')) return;
-        var $btn = $(this);
-        var mailboxEmail = $('#calendar_embed_user_email').val() || collectMailboxes()[0] || $('#calendar_embed_mailbox_email').val();
-        $btn.prop('disabled', true).text('Revoking...');
-        $.post(ajaxUrl, {
-            action: 'azure_calendar_embed_revoke',
-            email: mailboxEmail,
-            nonce: nonce
-        }).done(function (resp) {
-            if (resp && resp.success) {
-                window.location.reload();
-            } else {
-                alert('Failed to revoke: ' + (resp && resp.data ? resp.data : 'Unknown error'));
-                $btn.prop('disabled', false).text('Revoke access');
-            }
-        }).fail(function () {
-            alert('Network error during revoke.');
-            $btn.prop('disabled', false).text('Revoke access');
-        });
-    });
 });
 </script>

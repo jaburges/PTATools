@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-pta-roster-access.php';
+
 class Azure_PTA_Database {
     
     private static $initialized = false;
@@ -332,8 +334,17 @@ class Azure_PTA_Database {
      * Seed initial data
      */
     public static function seed_initial_data($force_reseed = false) {
-        self::seed_departments($force_reseed);
-        self::seed_roles($force_reseed);
+        // Headless activation may populate empty starter tables. Replacing a
+        // roster still requires an administrator, including through WP-CLI.
+        if ($force_reseed || !defined('WP_CLI') || !WP_CLI) {
+            Azure_PTA_Roster_Access::require_manager();
+        }
+        try {
+            self::seed_departments($force_reseed);
+            self::seed_roles($force_reseed);
+        } finally {
+            do_action('pta_assignments_changed');
+        }
         Azure_Logger::info('PTA initial data seeded successfully');
     }
     
@@ -527,6 +538,15 @@ class Azure_PTA_Database {
             
             if (!$dept_id) {
                 Azure_Logger::warning("PTA: Department '$dept_name' not found for role '$role_name'");
+                continue;
+            }
+
+            // Re-import is additive. Do not duplicate a role or move it to
+            // another department by reusing an existing numeric identifier.
+            if ($force_reseed && $wpdb->get_var($wpdb->prepare(
+                "SELECT id FROM $roles_table WHERE name = %s AND department_id = %d",
+                $role_name, $dept_id
+            ))) {
                 continue;
             }
             

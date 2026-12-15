@@ -363,21 +363,35 @@ if (!function_exists('esc_url')) { function esc_url($u) { return htmlspecialchar
 if (!function_exists('esc_js')) { function esc_js($s) { return addslashes((string) $s); } }
 if (!function_exists('esc_textarea')) { function esc_textarea($s) { return htmlspecialchars((string) $s, ENT_QUOTES); } }
 if (!function_exists('get_terms')) { function get_terms($args) { return array(); } }
-function render_series_tab($user) {
+function wp_die($message, $code) { throw new RuntimeException($message, $code); }
+function render_series_tab($user, $page = 'calendar-series-page.php') {
     AI_Test::login($user);
     $_GET = array();
     ob_start();
-    include AZURE_PLUGIN_PATH . 'admin/calendar-series-page.php';
-    return ob_get_clean();
+    try {
+        include AZURE_PLUGIN_PATH . 'admin/' . $page;
+        return ob_get_clean();
+    } catch (RuntimeException $e) {
+        ob_end_clean();
+        return $e->getCode();
+    }
 }
 $em_view = render_series_tab(7);
-$t->check(strpos($em_view, 'shared Microsoft sign-in (jamie@example.org)') !== false, 'an Event Manager sees that series save through the shared sign-in');
+$t->check(strpos($em_view, 'jamie@example.org') === false && strpos($em_view, 'MCP control') === false && strpos($em_view, 'azure_calendar_series_check') === false, 'an Event Manager sees no connection, MCP or access check configuration');
 $t->check(strpos($em_view, 'azure_calendar_series_connect') === false && strpos($em_view, 'azure_calendar_series_disconnect') === false && strpos($em_view, 'azure_calendar_series_mode') === false, 'but no Connect, Disconnect or sign-in mode controls');
 $t->check(strpos($em_view, 'Add series') !== false && strpos($em_view, 'Art docent') !== false, 'and can add and see series');
 $t->check(strpos($em_view, 'SHARED-') === false, 'and never a token');
 $admin_view = render_series_tab(1);
-$t->check(strpos($admin_view, 'azure_calendar_series_connect') !== false && strpos($admin_view, 'azure_calendar_series_disconnect') !== false && strpos($admin_view, 'azure_calendar_series_mode') !== false, 'administrators get the connection controls');
-$t->check(strpos(render_series_tab(8), 'You need the Event Manager role') !== false, 'other accounts are turned away');
+$t->check(strpos($admin_view, 'azure_calendar_series_connect') === false, 'the operations page has no admin setup controls');
+$settings_view = render_series_tab(1, 'calendar-connection-page.php');
+foreach (array('connect', 'disconnect', 'mode', 'check') as $action) {
+    $t->check(strpos($settings_view, 'azure_calendar_series_' . $action) !== false, "Calendar settings include $action for administrators");
+}
+$t->equals(403, render_series_tab(7, 'calendar-connection-page.php'), 'the specialist cannot open the connection page directly');
+$t->equals(403, render_series_tab(8), 'other accounts are turned away');
+AI_Test::$users[8]->allcaps['pta_create_calendar_series'] = true;
+$t->check(!Azure_Calendar_Series_Roles::filter_can_connect(false, AI_Test::$users[8]), 'create-only access does not enable MCP connections');
+$t->check(!Azure_Calendar_Series_Roles::can_manage(AI_Test::$users[8]), 'create-only access does not grant the MCP management capability');
 
 // ─── Audit log keeps identifiers only ───────────────────────────────────
 $rows = array_values(array_filter($audit_rows, function ($r) { return strpos($r['tool'], 'cal_') === 0; }));

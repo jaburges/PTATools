@@ -1,3 +1,68 @@
+# Wilder PTA Tools — assignment-based access rollout
+
+Status: Validated — approved 2026-12-15. Keep Editor for all Azure AD sign-ins.
+
+## 1. Project overview
+Modify the existing WordPress plugin for assignment-based permissions and menu visibility.
+Wilder only; the historical school-year plan below does not apply to this release.
+
+## 2. Requirements
+Production, small existing site, no new infrastructure. Subscription
+`97f6936d-7300-4a49-a2ad-cbfee3b28e00`, `PTSAWebsite`, West US 2.
+Keep sign-in, existing independent grants, live settings, saved menu choices and admin recovery.
+Never turn an account's overlapping positions into copies of all its rights.
+
+## 3. Components and baseline
+`Azure Plugin/` (PHP/JS WordPress); PTA Manager, role sync, module and action checks,
+WordPress menu customizer. Production reports on 15 Dec: 8 departments, 55 positions,
+54 occupied; 71 assignments for 42 accounts. 59 Azure AD users include 19 without
+an active assignment. 4 Administrator accounts. Among assigned Azure AD accounts,
+6 have Shop Manager and 2 Finance. No hidden links saved for Azure AD or Finance.
+The live Azure AD role has both editing and manage_options. No user identities recorded.
+
+## 4. Recipe selection
+AZCLI: existing `infra/wp-image/build.sh`, verified clean main and GitHub release,
+then image-only update to `wilderptsa-wp`. No App Service, provisioning or environment changes.
+
+## 5. Architecture
+Use approved active role IDs, linked department and VP IDs and explicit department
+membership. Resolve each task from its remaining sources on each request, independent of
+menu hides. Separate configuration and task permissions. Only authorized administrators
+can modify access rules; keep AI permissions independent. Preserve specialist roles.
+Use current Board of Directors, Calendar Coordinator, VP Community Events and VP
+Communications and Technology identities instead of assuming starter roster labels.
+Test a before/after comparison with the selected Azure AD baseline, including multiple
+positions, no assignments, inherited and revoked rights, admin recovery, and existing workflows.
+
+## 6. Provisioning limit checklist
+No new ARM resources or sizing changes. Existing Container App, environment and ACR
+reused. Single revision mode, HTTP target 80, one active revision after cutover.
+No additional steady-state quota requested.
+
+## 7. Validation proof
+All validation checks passed for 3.148.0 (2026-12-15 UTC):
+
+- 22:17 — `node --test tests/test-newsletter-designer-selection.cjs`: 7 passed.
+- 22:24 — `bash infra/wp-image/test-plugin-staging.sh`: pinned plugin staging passed.
+- 22:26 — `az containerapp show`, `az acr repository show-tags` and
+  `az role assignment list` with the target subscription: single revision, port 80,
+  existing identity has AcrPull, rollback tag present and new tag unused.
+  No infrastructure or RBAC changes; provisioning and ARM what-if do not apply.
+- 22:27 — `bash tests/run-all.sh`: 5,867 checks passed. `php -l` and `node --check`
+  across 102 changed source and test files: no syntax errors.
+- 22:27 — `bash tests/integration/run-pta-access.sh`: 215 checks passed on isolated
+  WordPress 7.1.3, PHP 8.3.36 and MariaDB 11.8.9 including legacy role snapshot,
+  membership saves, revocation, overlapping duties, hidden routes, and admin access.
+
+Baseline: revision `wilderptsa-wp--0000211`
+Healthy at 100%; production image `wilderptsaacr.azurecr.io/wilderptsa-wp:3.147.221`,
+confirmed by public asset version. Preserve a reversible role snapshot before activation;
+rollback must restore any changed permission state as well as the previous image.
+Gate rollout on tests, image/plugin verification, revision health, public smoke checks,
+no PHP fatal errors and post-activation permission comparison.
+
+---
+
 # School-year WordPress stack — Azure deployment plan
 
 ## Goal

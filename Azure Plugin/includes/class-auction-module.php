@@ -9,6 +9,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-selling-access.php';
+
 class Azure_Auction_Module {
 
     private static $instance = null;
@@ -104,7 +106,7 @@ class Azure_Auction_Module {
      * Shared cap+nonce check for the resend-invoice handlers.
      */
     private function check_invoice_cap_or_die($nonce_action) {
-        if (!current_user_can('manage_woocommerce') && !current_user_can('manage_options')) {
+        if (!Azure_Selling_Access::can_manage_auction()) {
             wp_die(esc_html__('You do not have permission to perform this action.', 'azure-plugin'), 403);
         }
         $nonce = isset($_POST['_wpnonce']) ? (string) $_POST['_wpnonce'] : '';
@@ -128,6 +130,9 @@ class Azure_Auction_Module {
         }
 
         $report = new Azure_Auction_Winners_Report();
+        if (!Azure_Selling_Access::can_manage_shop() && !in_array($order_id, $report->get_unpaid_auction_order_ids(), true)) {
+            wp_die(esc_html__('Not an unpaid auction order.', 'azure-plugin'), 403);
+        }
         $r      = $report->resend_customer_invoice($order_id);
 
         $state = $r['result'] === 'sent' ? 'success' : 'error';
@@ -179,7 +184,7 @@ class Azure_Auction_Module {
      * admin-post handler: create wc-pending orders + invoice emails for TE 2nd/3rd place.
      */
     public function handle_create_te_runner_up_orders() {
-        if (!current_user_can('manage_woocommerce') && !current_user_can('manage_options')) {
+        if (!Azure_Selling_Access::can_manage_auction()) {
             wp_die(esc_html__('You do not have permission to perform this action.', 'azure-plugin'), 403);
         }
 
@@ -195,6 +200,9 @@ class Azure_Auction_Module {
         }
 
         $report  = new Azure_Auction_Winners_Report();
+        if (!Azure_Selling_Access::can_manage_shop() && !in_array($product_id, array_column($report->get_te_auction_rows(), 'product_id'), true)) {
+            wp_die(esc_html__('Not an ended teacher experience auction.', 'azure-plugin'), 403);
+        }
         $summary = $report->create_runner_up_orders($product_id);
 
         $totals = $summary['totals'];
@@ -227,7 +235,7 @@ class Azure_Auction_Module {
      * renders.
      */
     public function register_dashboard_widget() {
-        if (!current_user_can('manage_options') && !current_user_can('manage_woocommerce')) {
+        if (!Azure_Selling_Access::can_manage_auction()) {
             return;
         }
         // Defensive: drop any previously registered widget with the same id
@@ -263,6 +271,9 @@ class Azure_Auction_Module {
      * data — no new schema needed.
      */
     public function render_dashboard_widget() {
+        if (!Azure_Selling_Access::can_manage_auction()) {
+            return;
+        }
         global $wpdb;
 
         $stats = array(
@@ -373,7 +384,9 @@ class Azure_Auction_Module {
             </div>
             <div class="actions">
                 <a href="<?php echo esc_url($admin_url); ?>" class="button button-primary"><?php _e('Manage Auctions', 'azure-plugin'); ?></a>
+                <?php if (current_user_can('edit_products')): ?>
                 <a href="<?php echo esc_url(admin_url('edit.php?post_type=product')); ?>" class="button"><?php _e('Products', 'azure-plugin'); ?></a>
+                <?php endif; ?>
             </div>
         </div>
         <?php
@@ -632,7 +645,7 @@ class Azure_Auction_Module {
      * empty) with title, image, masked top bidder, and current/starting bid.
      *
      * Visibility:
-     *  - Always visible to users with manage_options (preview).
+     *  - Always visible to administrators and display operators (preview).
      *  - Otherwise gated by setting `auction_display_live` (false by default);
      *    public users see a "Coming soon" placeholder until the toggle flips.
      */
@@ -643,7 +656,7 @@ class Azure_Auction_Module {
 
         $settings = class_exists('Azure_Settings') ? Azure_Settings::get_all_settings() : array();
         $live = !empty($settings['auction_display_live']);
-        $is_admin_user = current_user_can('manage_options');
+        $is_admin_user = Azure_Selling_Access::can_run_display();
 
         if (!$live && !$is_admin_user) {
             return '<div class="auction-display-coming-soon"><p>'
@@ -757,7 +770,7 @@ class Azure_Auction_Module {
 
         $settings = class_exists('Azure_Settings') ? Azure_Settings::get_all_settings() : array();
         $live = !empty($settings['auction_display_live']);
-        $is_admin_user = current_user_can('manage_options');
+        $is_admin_user = Azure_Selling_Access::can_run_display();
 
         if (!$live && !$is_admin_user) {
             wp_send_json_success(array('items' => array(), 'live' => false));
@@ -1010,7 +1023,7 @@ class Azure_Auction_Module {
             'ajaxurl'        => admin_url('admin-ajax.php'),
             'nonce'          => wp_create_nonce('azure_auction_display'),
             'live'           => $live ? 1 : 0,
-            'isAdmin'        => current_user_can('manage_options') ? 1 : 0,
+            'isAdmin'        => Azure_Selling_Access::can_run_display() ? 1 : 0,
             'refreshMs'      => 30000,
             'slideMs'        => (int) $cfg['slide_seconds'] * 1000,
             'cardsPerPage'   => (int) $cfg['cards_wide'] * (int) $cfg['cards_tall'],

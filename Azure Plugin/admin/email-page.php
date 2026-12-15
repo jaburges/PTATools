@@ -2,6 +2,9 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+if (!current_user_can('manage_options')) {
+    wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
+}
 
 // Get email queue statistics
 $email_stats = array();

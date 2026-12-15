@@ -15,7 +15,41 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-if (!current_user_can('manage_woocommerce')) {
+if (!class_exists('Azure_Orders_Reports_Module') || !class_exists('Azure_Orders_Reports_Query')) {
+    echo '<p>' . esc_html__('Reports require WooCommerce.', 'azure-plugin') . '</p>';
+    return;
+}
+
+$views = Azure_Orders_Reports_Module::allowed_views();
+$subtab = isset($_GET['subtab']) ? sanitize_key((string) $_GET['subtab']) : key($views);
+$can_save = Azure_Selling_Access::can_manage_shop();
+$edit_id = isset($_GET['edit']) ? absint($_GET['edit']) : 0;
+$dup_id = isset($_GET['duplicate']) ? absint($_GET['duplicate']) : 0;
+if (!isset($views[$subtab]) || ($edit_id && !isset($views['new'])) || ($dup_id && !$can_save)) {
+    wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+}
+if ($dup_id > 0) {
+    check_admin_referer('azure_or_duplicate_' . $dup_id);
+    $clone_result = Azure_Orders_Reports_Storage::duplicate($dup_id);
+    if (!is_wp_error($clone_result)) {
+        wp_safe_redirect(admin_url('admin.php?page=azure-plugin-selling-reports&edit=' . (int) $clone_result));
+        exit;
+    }
+}
+if ($edit_id) {
+    $subtab = 'new';
+    $views['new'] = __('Edit Report', 'azure-plugin');
+}
+?>
+<nav class="azure-or-subtabs">
+    <?php foreach ($views as $key => $label): ?>
+        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling-reports&subtab=' . $key)); ?>"
+           class="azure-or-subtab <?php echo $subtab === $key ? 'active' : ''; ?>"><?php echo esc_html($label); ?></a>
+    <?php endforeach; ?>
+</nav>
+<?php
+if ($subtab === 'totals' || $subtab === 'review') {
+    include __DIR__ . '/orders-reports-summary.php';
     return;
 }
 
@@ -26,21 +60,6 @@ if (!function_exists('azure_or_format_dt_local')) {
     function azure_or_format_dt_local($v) {
         if (empty($v)) return '';
         return substr(str_replace(' ', 'T', (string) $v), 0, 16);
-    }
-}
-
-$subtab = isset($_GET['subtab']) ? sanitize_key((string) $_GET['subtab']) : 'new';
-if (!in_array($subtab, array('new', 'saved'), true)) {
-    $subtab = 'new';
-}
-
-$edit_id = isset($_GET['edit']) ? absint($_GET['edit']) : 0;
-$dup_id  = isset($_GET['duplicate']) ? absint($_GET['duplicate']) : 0;
-if ($dup_id > 0) {
-    $clone_result = Azure_Orders_Reports_Storage::duplicate($dup_id);
-    if (!is_wp_error($clone_result)) {
-        wp_safe_redirect(admin_url('admin.php?page=azure-plugin-selling&tab=reports&edit=' . (int) $clone_result));
-        exit;
     }
 }
 
@@ -83,24 +102,13 @@ $all_statuses = function_exists('wc_get_order_statuses') ? wc_get_order_statuses
     </h2>
 
     <p class="description">
-        <?php _e('Build, save, and export WooCommerce order reports. Includes Product Fields captured at checkout.', 'azure-plugin'); ?>
+        <?php _e('Build and export WooCommerce order reports. Includes Product Fields captured at checkout.', 'azure-plugin'); ?>
     </p>
-
-    <nav class="azure-or-subtabs">
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=reports&subtab=new')); ?>"
-           class="azure-or-subtab <?php echo $subtab === 'new' ? 'active' : ''; ?>">
-            <?php echo $edit_id ? esc_html__('Edit Report', 'azure-plugin') : esc_html__('New Report', 'azure-plugin'); ?>
-        </a>
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=reports&subtab=saved')); ?>"
-           class="azure-or-subtab <?php echo $subtab === 'saved' ? 'active' : ''; ?>">
-            <?php _e('Saved Reports', 'azure-plugin'); ?>
-        </a>
-    </nav>
 
     <?php if ($subtab === 'saved'): ?>
         <?php $rows = Azure_Orders_Reports_Storage::list_all(); ?>
         <?php if (empty($rows)): ?>
-            <p><em><?php _e('No saved reports yet.', 'azure-plugin'); ?> <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=reports&subtab=new')); ?>"><?php _e('Build your first report.', 'azure-plugin'); ?></a></em></p>
+            <p><em><?php _e('No saved reports yet.', 'azure-plugin'); ?> <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling-reports&subtab=new')); ?>"><?php _e('Build your first report.', 'azure-plugin'); ?></a></em></p>
         <?php else: ?>
             <table class="wp-list-table widefat fixed striped">
                 <thead>
@@ -115,8 +123,8 @@ $all_statuses = function_exists('wc_get_order_statuses') ? wc_get_order_statuses
                 <tbody>
                 <?php foreach ($rows as $r):
                     $author    = $r['author'] ? get_userdata($r['author']) : null;
-                    $edit_url  = admin_url('admin.php?page=azure-plugin-selling&tab=reports&edit=' . (int) $r['id']);
-                    $dup_url   = wp_nonce_url(admin_url('admin.php?page=azure-plugin-selling&tab=reports&duplicate=' . (int) $r['id']), 'azure_or_duplicate_' . $r['id']);
+                    $edit_url  = admin_url('admin.php?page=azure-plugin-selling-reports&edit=' . (int) $r['id']);
+                    $dup_url   = $can_save ? wp_nonce_url(admin_url('admin.php?page=azure-plugin-selling-reports&duplicate=' . (int) $r['id']), 'azure_or_duplicate_' . $r['id']) : '';
                 ?>
                     <tr data-report-id="<?php echo (int) $r['id']; ?>">
                         <td>
@@ -135,15 +143,17 @@ $all_statuses = function_exists('wc_get_order_statuses') ? wc_get_order_statuses
                             <?php endif; ?>
                         </td>
                         <td>
-                            <a class="button" href="<?php echo esc_url($edit_url); ?>"><?php _e('Edit', 'azure-plugin'); ?></a>
+                            <a class="button" href="<?php echo esc_url($edit_url); ?>"><?php echo $can_save ? esc_html__('Edit', 'azure-plugin') : esc_html__('Open', 'azure-plugin'); ?></a>
                             <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:inline;">
                                 <input type="hidden" name="action" value="azure_or_export_saved" />
                                 <input type="hidden" name="report_id" value="<?php echo (int) $r['id']; ?>" />
                                 <?php wp_nonce_field('azure_or_export_saved_' . (int) $r['id']); ?>
                                 <button type="submit" class="button button-primary"><?php _e('Export', 'azure-plugin'); ?></button>
                             </form>
+                            <?php if ($can_save): ?>
                             <a class="button" href="<?php echo esc_url($dup_url); ?>"><?php _e('Duplicate', 'azure-plugin'); ?></a>
                             <button type="button" class="button azure-or-delete" data-id="<?php echo (int) $r['id']; ?>"><?php _e('Delete', 'azure-plugin'); ?></button>
+                            <?php endif; ?>
                         </td>
                     </tr>
                 <?php endforeach; ?>
@@ -370,10 +380,12 @@ $all_statuses = function_exists('wc_get_order_statuses') ? wc_get_order_statuses
                     <span class="dashicons dashicons-visibility"></span>
                     <?php _e('Preview', 'azure-plugin'); ?>
                 </button>
+                <?php if ($can_save): ?>
                 <button type="button" class="button" id="azure-or-save-btn">
                     <span class="dashicons dashicons-saved"></span>
                     <?php echo $edit_id ? esc_html__('Update saved report', 'azure-plugin') : esc_html__('Save report', 'azure-plugin'); ?>
                 </button>
+                <?php endif; ?>
                 <button type="submit" class="button button-primary">
                     <span class="dashicons dashicons-download"></span>
                     <?php _e('Export to Excel', 'azure-plugin'); ?>

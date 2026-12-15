@@ -3358,7 +3358,7 @@ class Azure_Membership_Module {
     // ─── Dashboard widget ───────────────────────────────────────────
 
     public function register_dashboard_widget() {
-        if (!self::current_user_can_manage()) {
+        if (!self::can_review()) {
             return;
         }
         wp_add_dashboard_widget(
@@ -3422,9 +3422,11 @@ class Azure_Membership_Module {
     }
 
     public function render_dashboard_widget() {
+        if (!self::can_review()) {
+            return;
+        }
         $stats = self::dashboard_stats();
         $page  = admin_url('admin.php?page=azure-plugin-membership');
-        $export_url = self::export_csv_url();
         ?>
         <style>
             .azure-membership-widget .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
@@ -3459,10 +3461,12 @@ class Azure_Membership_Module {
                 ?>
             </p>
             <p class="azure-membership-widget-actions" style="margin:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                <a class="button button-small button-primary" href="<?php echo esc_url($export_url); ?>">
+                <?php if (self::can_export()): ?>
+                <a class="button button-small button-primary" href="<?php echo esc_url(self::export_csv_url()); ?>">
                     <span class="dashicons dashicons-download" style="vertical-align:middle;font-size:14px;height:14px;width:14px;line-height:1;margin-right:2px;"></span>
                     <?php esc_html_e('Export', 'azure-plugin'); ?>
                 </a>
+                <?php endif; ?>
                 <a class="button button-small" href="<?php echo esc_url($page); ?>"><?php esc_html_e('Open Membership', 'azure-plugin'); ?></a>
             </p>
         </div>
@@ -3481,11 +3485,32 @@ class Azure_Membership_Module {
         return current_user_can('manage_options');
     }
 
+    public static function can_review() {
+        return self::current_user_can_manage() || current_user_can('pta_membership_review');
+    }
+
+    public static function can_export() {
+        return self::current_user_can_manage() || current_user_can('pta_membership_export');
+    }
+
+    public static function menu_capability() {
+        if (self::current_user_can_manage()) {
+            return current_user_can('manage_options') ? 'manage_options' : Azure_Finance_Role::CAP;
+        }
+        if (self::can_review()) {
+            return 'pta_membership_review';
+        }
+        return self::can_export() ? 'pta_membership_export' : false;
+    }
+
     public function register_admin_page() {
         if (did_action('azure_pta_menu_registered')) {
             return;
         }
-        $cap = class_exists('Azure_Finance_Role') ? Azure_Finance_Role::CAP : 'manage_options';
+        $cap = self::menu_capability();
+        if (!$cap) {
+            return;
+        }
         add_submenu_page(
             'azure-plugin',
             __('Membership', 'azure-plugin'),
@@ -3497,8 +3522,8 @@ class Azure_Membership_Module {
     }
 
     public function render_admin_page() {
-        if (!self::current_user_can_manage()) {
-            wp_die(esc_html__('Forbidden', 'azure-plugin'));
+        if (!self::menu_capability()) {
+            wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
         }
         $page = AZURE_PLUGIN_PATH . 'admin/membership-page.php';
         if (file_exists($page)) {
@@ -3707,8 +3732,8 @@ class Azure_Membership_Module {
         if (empty($_GET['export']) || !in_array($_GET['export'], array('csv', 'givebacks'), true)) {
             return;
         }
-        if (!self::current_user_can_manage()) {
-            wp_die(esc_html__('Forbidden', 'azure-plugin'));
+        if (!self::can_export()) {
+            wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
         }
         check_admin_referer(self::NONCE_ADMIN);
 

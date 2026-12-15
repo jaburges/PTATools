@@ -86,7 +86,7 @@ class Azure_Calendar_Sync_Ajax {
             : array();
 
         if (empty($mailboxes)) {
-            wp_send_json_error('Shared mailbox email not configured on the Config page.');
+            wp_send_json_error('Shared mailbox email not configured under Calendar → Settings.');
             return;
         }
         if (!class_exists('Azure_Calendar_GraphAPI')) {
@@ -456,7 +456,7 @@ class Azure_Calendar_Sync_Ajax {
         $mailbox_email = class_exists('Azure_Calendar_Connections') ? Azure_Calendar_Connections::primary_mailbox() : '';
 
         if (empty($mailbox_email)) {
-            return new WP_Error('azure_calendar_sync_not_configured', 'Calendar mailbox is not configured on the Config page.');
+            return new WP_Error('azure_calendar_sync_not_configured', 'Calendar mailbox is not configured under Calendar → Settings.');
         }
 
         $settings       = class_exists('Azure_Settings') ? Azure_Settings::get_all_settings() : array();

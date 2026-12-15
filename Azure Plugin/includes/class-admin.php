@@ -30,6 +30,7 @@ class Azure_Admin {
             Azure_Admin_Menu_Customizer::get_instance();
         }
         add_action('admin_menu', array($this, 'admin_menu'));
+        add_action('admin_head', array($this, 'remove_empty_headings'), 2);
         add_action('admin_head', array($this, 'menu_heading_css'));
         add_action('admin_footer', array($this, 'menu_heading_script'));
         add_filter('submenu_file', array($this, 'filter_submenu_file'));
@@ -104,18 +105,25 @@ class Azure_Admin {
     
     public function admin_menu() {
         try {
-            $pta_cap = class_exists('Azure_Admin_Menu_Customizer')
-                ? Azure_Admin_Menu_Customizer::CAP
-                : 'manage_options';
-
-            // Main menu — Azure AD User can see PTA Tools. Dashboard and
-            // System/SSO require manage_options, which that role includes.
+            // Resolve old tab bookmarks before WordPress tests admission to
+            // the auction page, which may be disabled for this account.
+            if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET'
+                && ($GLOBALS['pagenow'] ?? '') === 'admin.php'
+                && ($_GET['page'] ?? '') === 'azure-plugin-selling'
+                && is_string($_GET['tab'] ?? null) && isset(self::selling_tab_labels()[$_GET['tab']])) {
+                $query = wp_unslash($_GET);
+                $query['page'] .= '-'.$query['tab'];
+                unset($query['tab']);
+                wp_safe_redirect(add_query_arg(urlencode_deep($query), admin_url('admin.php')));
+                exit;
+            }
+            $pta_cap = Azure_PTA_Access::WORKSPACE;
             add_menu_page(
             'PTA Tools',
             'PTA Tools',
             $pta_cap,
             'azure-plugin',
-            array($this, 'admin_page'),
+            array($this, 'admin_workspace'),
             'dashicons-admin-plugins',
             30
         );
@@ -124,97 +132,46 @@ class Azure_Admin {
             'azure-plugin',
             'PTA Tools',
             'Dashboard',
-            'manage_options',
-            'azure-plugin',
-            array($this, 'admin_page')
-        );
-        
-        $this->add_menu_heading('roles', __('Roles & Access', 'azure-plugin'), $pta_cap);
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - PTA Roles',
-            __('PTA Roles', 'azure-plugin'),
             $pta_cap,
-            'azure-plugin-pta',
-            array($this, 'admin_page_pta')
-        );
-        add_submenu_page(
             'azure-plugin',
-            'PTA Tools - SSO',
-            __('SSO', 'azure-plugin'),
-            'manage_options',
-            'azure-plugin-sso',
-            array($this, 'admin_page_sso')
-        );
-        $this->register_membership_menu($pta_cap);
-
-        $this->add_menu_heading('scheduling', __('Scheduling & Events', 'azure-plugin'), $pta_cap);
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Calendar',
-            __('Calendar', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-calendar',
-            array($this, 'admin_page_calendar_combined')
-        );
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Volunteer Sign up',
-            __('Volunteer Sign up', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-volunteer',
-            array($this, 'admin_page_volunteer')
-        );
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - RSVP',
-            __('RSVP', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-rsvp',
-            array($this, 'admin_page_rsvp')
-        );
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Tickets',
-            __('Tickets', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-tickets',
-            array($this, 'admin_page_tickets')
+            array($this, 'admin_workspace')
         );
 
+        $this->add_menu_heading('scheduling', __('Events & Volunteers', 'azure-plugin'), $pta_cap);
+        $this->task_page('azure-plugin-calendar', 'calendar_combined');
+        $this->task_page('azure-plugin-volunteer', 'volunteer');
+        $this->task_page('azure-plugin-rsvp', 'rsvp');
+        $this->task_page('azure-plugin-tickets', 'tickets');
         $this->add_menu_heading('communications', __('Communications', 'azure-plugin'), $pta_cap);
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Newsletter',
-            __('Newsletter', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-newsletter',
-            array($this, 'admin_page_newsletter')
-        );
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Emails',
-            __('Emails', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-emails',
-            array($this, 'admin_page_emails')
-        );
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Forms',
-            __('Forms', 'azure-plugin'),
-            $pta_cap,
-            'azure-plugin-forms',
-            array($this, 'admin_page_forms')
-        );
-        add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Notifications',
-            __('Notifications', 'azure-plugin'),
-            'manage_options',
-            'azure-plugin-notifications',
-            array($this, 'admin_page_notifications')
-        );
+        $this->task_page('azure-plugin-newsletter', 'newsletter');
+        $this->task_page('azure-plugin-forms', 'forms');
+        $this->task_page('azure-plugin-emails', 'emails');
+        $this->task_page('azure-plugin-notifications', 'notifications');
+        $this->add_menu_heading('roles', __('People', 'azure-plugin'), $pta_cap);
+        $this->task_page('azure-plugin-pta', 'pta');
+        $this->register_membership_menu(Azure_PTA_Access::page_cap('membership'));
+        $this->add_menu_heading('selling', __('Selling & Fundraising', 'azure-plugin'), $pta_cap);
+        $this->task_page('azure-plugin-selling', 'selling');
+        foreach (self::selling_tab_labels() as $tab => $label) {
+            if ($tab !== 'product-fields') {
+                $this->task_page('azure-plugin-selling-' . $tab, 'selling');
+            }
+        }
+
+        $this->add_menu_heading('administration', __('Administration', 'azure-plugin'), 'manage_options');
+        foreach (['settings'=>'Settings', 'access'=>'Access & AI', 'maintenance'=>'Maintenance'] as $slug=>$title) {
+            add_submenu_page('azure-plugin', $title, $title, 'manage_options', 'azure-plugin-'.$slug, [$this,'admin_hub']);
+        }
+
+        // Preserve deep links, form actions and OAuth redirects without a
+        // second sidebar entry for each individual setup or recovery screen.
+        // Use a stable hidden parent: null can inherit the current request's
+        // screen hook (e.g. dashboard_page_* instead of admin_page_*).
+        add_submenu_page('azure-plugin-settings', 'Organization & modules', 'Organization & modules', 'manage_options',
+            'azure-plugin-organization', [$this,'admin_page']);
+        add_submenu_page('azure-plugin-access', 'SSO', 'SSO', 'manage_options', 'azure-plugin-sso', [$this,'admin_page_sso']);
+        add_submenu_page('azure-plugin-settings', 'Product Fields', 'Product Fields', 'manage_options',
+            'azure-plugin-selling-product-fields', [$this,'admin_page_selling']);
         
         add_submenu_page(
             'azure-plugin-pta',
@@ -234,39 +191,17 @@ class Azure_Admin {
             array($this, 'admin_page_pta_role_editor')
         );
 
-        $sell_cap = 'manage_woocommerce';
-        $this->add_menu_heading('selling', __('Selling', 'azure-plugin'), $sell_cap);
         add_submenu_page(
-            'azure-plugin',
-            'PTA Tools - Auction',
-            __('Auction', 'azure-plugin'),
-            $sell_cap,
-            'azure-plugin-selling',
-            array($this, 'admin_page_selling')
-        );
-        foreach (self::selling_tab_labels() as $tab => $label) {
-            add_submenu_page(
-                'azure-plugin',
-                'PTA Tools - ' . $label,
-                $label,
-                $sell_cap,
-                'azure-plugin-selling-' . $tab,
-                array($this, 'admin_page_selling')
-            );
-        }
-
-        add_submenu_page(
-            null,
+            'azure-plugin-settings',
             'PTA Tools - Rule email',
             'Rule email',
-            'manage_woocommerce',
+            'manage_options',
             'azure-plugin-selling-rule-email',
             array($this, 'admin_page_selling_rule_email')
         );
 
-        $this->add_menu_heading('backup', __('Backup', 'azure-plugin'), $pta_cap);
         add_submenu_page(
-            'azure-plugin',
+            'azure-plugin-maintenance',
             'PTA Tools - Scheduled Backup',
             __('Scheduled Backup', 'azure-plugin'),
             'manage_options',
@@ -274,19 +209,18 @@ class Azure_Admin {
             array($this, 'admin_page_backup')
         );
         add_submenu_page(
-            'azure-plugin',
+            'azure-plugin-settings',
             'PTA Tools - OneDrive Media',
             __('OneDrive Media', 'azure-plugin'),
-            $pta_cap,
+            'manage_options',
             'azure-plugin-onedrive-media',
             array($this, 'admin_page_onedrive_media')
         );
 
-        $this->add_menu_heading('system', __('System', 'azure-plugin'), 'manage_options');
         foreach (self::system_tab_labels() as $tab => $label) {
             $slug = ($tab === 'logs') ? 'azure-plugin-system' : 'azure-plugin-system-' . $tab;
             add_submenu_page(
-                'azure-plugin',
+                'azure-plugin-maintenance',
                 'PTA Tools - ' . $label,
                 $label,
                 'manage_options',
@@ -295,7 +229,7 @@ class Azure_Admin {
             );
         }
         add_submenu_page(
-            'azure-plugin',
+            'azure-plugin-settings',
             'PTA Tools - Mobile App',
             __('Mobile App', 'azure-plugin'),
             'manage_options',
@@ -305,10 +239,10 @@ class Azure_Admin {
 
         // Tickets sub-pages (hidden from menu)
         add_submenu_page(
-            null,
+            'azure-plugin-tickets',
             'Check-in Scanner',
             'Check-in Scanner',
-            'scan_tickets',
+            current_user_can('pta_ticket_scan') ? 'pta_ticket_scan' : 'scan_tickets',
             'azure-plugin-tickets-checkin',
             array($this, 'admin_page_tickets_checkin')
         );
@@ -330,9 +264,56 @@ class Azure_Admin {
         }
     }
 
-    /**
-     * Non-clickable section label in the PTA Tools sidebar.
-     */
+    private function task_page($slug, $handler) {
+        $page = substr($slug, strlen('azure-plugin-'));
+        $label = Azure_PTA_Access::PAGES[$page];
+        $enabled = Azure_PTA_Access::enabled($page);
+        add_submenu_page($enabled ? 'azure-plugin' : 'azure-plugin-settings', 'PTA Tools - '.$label, $label,
+            $enabled ? Azure_PTA_Access::page_cap($page) : 'manage_options',
+            $slug, [$this,'admin_page_'.$handler]);
+    }
+
+    public function remove_empty_headings() {
+        global $submenu;
+        $has_link = false;
+        foreach (array_reverse($submenu['azure-plugin'] ?? []) as $entry) {
+            if (strpos($entry[2], 'azure-menu-heading-') === 0) {
+                if (!$has_link) {
+                    remove_submenu_page('azure-plugin', $entry[2]);
+                }
+                $has_link = false;
+            } elseif (current_user_can($entry[1])) {
+                $has_link = true;
+            }
+        }
+    }
+
+    public function admin_workspace() {
+        global $submenu;
+        if (!current_user_can(Azure_PTA_Access::WORKSPACE)) {
+            wp_die('PTA Tools access required.', '', ['response'=>403]);
+        }
+        echo '<div class="wrap"><h1>PTA Tools</h1><p>Choose a task for your current duties.</p>';
+        foreach ($submenu['azure-plugin'] ?? [] as $entry) {
+            if ($entry[2] === 'azure-plugin' || !current_user_can($entry[1])) {
+                continue;
+            }
+            if (strpos($entry[2], 'azure-menu-heading-') === 0) {
+                echo '<h2>'.esc_html($entry[0]).'</h2>';
+            } else {
+                echo '<a class="button" style="margin:0 8px 8px 0" href="'.esc_url(admin_url('admin.php?page='.$entry[2])).'">'.esc_html($entry[0]).'</a>';
+            }
+        }
+        echo '</div>';
+    }
+
+    public function admin_hub() {
+        if (!current_user_can('manage_options')) {
+            wp_die('Administrator access required.', '', ['response'=>403]);
+        }
+        include AZURE_PLUGIN_PATH . 'admin/administration.php';
+    }
+
     private function add_menu_heading($id, $label, $cap) {
         add_submenu_page(
             'azure-plugin',
@@ -353,13 +334,12 @@ class Azure_Admin {
         if (!class_exists('Azure_Membership_Module')) {
             return;
         }
-        $cap = class_exists('Azure_Finance_Role') ? Azure_Finance_Role::CAP : $pta_cap;
         $membership = Azure_Membership_Module::get_instance();
         add_submenu_page(
             'azure-plugin',
             __('Membership', 'azure-plugin'),
             __('Membership', 'azure-plugin'),
-            $cap,
+            $pta_cap,
             'azure-plugin-membership',
             array($membership, 'render_admin_page')
         );
@@ -613,7 +593,10 @@ class Azure_Admin {
                     'ajaxUrl' => admin_url('admin-ajax.php'),
                     'nonce'   => wp_create_nonce('azure_plugin_nonce'),
                 ));
-                if ($current_tab === 'printed' && class_exists('Azure_Printed_Calendar')) {
+                $poster_defaults = $current_tab === 'settings' && ($_GET['section'] ?? '') === 'printed'
+                    && current_user_can('manage_options');
+                if (($current_tab === 'printed' || $poster_defaults) && class_exists('Azure_Printed_Calendar')
+                    && Azure_Printed_Calendar::can_print()) {
                     wp_enqueue_media();
                     wp_enqueue_script('azure-printed-calendar-admin', AZURE_PLUGIN_URL . 'js/printed-calendar-admin.js', array('jquery'), $cache_version, true);
                     $printed_settings = array();
@@ -694,6 +677,9 @@ class Azure_Admin {
         }
         
         $current_page = $_GET['page'] ?? 'azure-plugin';
+        if ($current_page === 'azure-plugin-organization') {
+            $current_page = 'azure-plugin';
+        }
         
         // Start with current settings to preserve existing values
         $settings = Azure_Settings::get_all_settings();
@@ -1227,8 +1213,13 @@ class Azure_Admin {
 
     public function admin_page_emails() {
         try {
-            $email_logger = Azure_Email_Logger::get_instance();
-            $email_stats = $email_logger->get_email_stats();
+            if (empty($_GET['tab'])) {
+                $_GET['tab'] = 'messages';
+            }
+            if (current_user_can('manage_options') && $_GET['tab'] === 'logs') {
+                $email_logger = Azure_Email_Logger::get_instance();
+                $email_stats = $email_logger->get_email_stats();
+            }
             $settings = Azure_Settings::get_all_settings();
             include AZURE_PLUGIN_PATH . 'admin/emails-page.php';
         } catch (Exception $e) {

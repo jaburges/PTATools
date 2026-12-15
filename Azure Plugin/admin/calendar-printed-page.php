@@ -14,6 +14,10 @@ if (!class_exists('Azure_Printed_Calendar')) {
     echo '<div class="notice notice-error"><p>' . esc_html__('Printed calendars are not available.', 'azure-plugin') . '</p></div>';
     return;
 }
+if (!Azure_Printed_Calendar::can_print()) {
+    wp_die(esc_html__('You do not have permission to print calendars.', 'azure-plugin'), 403);
+}
+$editing_poster_defaults = !empty($editing_poster_defaults) && current_user_can('manage_options');
 
 $printed_calendars = Azure_Printed_Calendar::calendars();
 $today = new DateTimeImmutable('now', wp_timezone());
@@ -66,15 +70,20 @@ for ($i = -2; $i <= 12; $i++) {
 
 <?php if (empty($printed_calendars)): ?>
     <div class="notice notice-info inline" style="margin-top:16px"><p>
-        <?php esc_html_e('No calendars are synced yet. Add one on the Sync tab, then come back here to print it.', 'azure-plugin'); ?>
+        <?php esc_html_e('No calendars are available to print yet. Contact an administrator.', 'azure-plugin'); ?>
     </p></div>
     <?php return; ?>
 <?php endif; ?>
 
 <div class="pta-print" id="pta-print">
     <form class="pta-print-form" onsubmit="return false">
-        <h2><?php esc_html_e('Print a calendar', 'azure-plugin'); ?></h2>
-        <p class="lead"><?php esc_html_e('Makes a wall poster from the live events. Print close to the start of the month so late changes are included.', 'azure-plugin'); ?></p>
+        <?php if ($editing_poster_defaults): ?>
+            <h2><?php esc_html_e('Poster defaults', 'azure-plugin'); ?></h2>
+            <p class="lead"><?php esc_html_e('Save a header and poster text for everyone who prints this calendar.', 'azure-plugin'); ?></p>
+        <?php else: ?>
+            <h2><?php esc_html_e('Print a calendar', 'azure-plugin'); ?></h2>
+            <p class="lead"><?php esc_html_e('Makes a wall poster from the live events. Print close to the start of the month so late changes are included.', 'azure-plugin'); ?></p>
+        <?php endif; ?>
 
         <div>
             <label class="f" for="pta-print-calendar"><?php esc_html_e('Calendar', 'azure-plugin'); ?></label>
@@ -118,7 +127,9 @@ for ($i = -2; $i <= 12; $i++) {
             <div class="headerpick">
                 <button type="button" class="thumb" id="pta-print-thumb" aria-label="<?php esc_attr_e('Use the header picture', 'azure-plugin'); ?>"></button>
                 <button type="button" class="thumb none" id="pta-print-thumb-none"><?php esc_html_e('None', 'azure-plugin'); ?></button>
-                <button type="button" class="button button-small" id="pta-print-choose"><?php esc_html_e('Change picture…', 'azure-plugin'); ?></button>
+                <?php if ($editing_poster_defaults): ?>
+                    <button type="button" class="button button-small" id="pta-print-choose"><?php esc_html_e('Change picture…', 'azure-plugin'); ?></button>
+                <?php endif; ?>
             </div>
             <div class="hint" id="pta-print-header-hint"></div>
             <label style="display:flex;gap:8px;align-items:center;margin-top:10px">
@@ -127,7 +138,8 @@ for ($i = -2; $i <= 12; $i++) {
             <div class="hint" id="pta-print-qr-hint"></div>
         </div>
 
-        <details id="pta-print-details">
+        <?php if ($editing_poster_defaults): ?>
+        <details id="pta-print-details" open>
             <summary><?php esc_html_e('Poster text for this calendar', 'azure-plugin'); ?></summary>
             <div class="fld">
                 <label for="pta-print-kicker"><?php esc_html_e('Line above the title', 'azure-plugin'); ?></label>
@@ -154,6 +166,7 @@ for ($i = -2; $i <= 12; $i++) {
                 <span class="save-status" id="pta-print-save-status" aria-live="polite"></span>
             </div>
         </details>
+        <?php endif; ?>
 
         <div class="actions">
             <button type="button" class="button button-primary button-hero" id="pta-print-print">

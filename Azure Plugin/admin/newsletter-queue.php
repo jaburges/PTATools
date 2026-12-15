@@ -20,7 +20,7 @@ if (!$table_exists) {
 }
 
 // Handle bulk actions
-if (isset($_POST['bulk_action']) && wp_verify_nonce($_POST['_wpnonce'], 'newsletter_queue_bulk')) {
+if ($admin && isset($_POST['bulk_action']) && wp_verify_nonce($_POST['_wpnonce'], 'newsletter_queue_bulk')) {
     $action = sanitize_text_field($_POST['bulk_action']);
     $selected_ids = isset($_POST['queue_ids']) ? array_map('intval', (array)$_POST['queue_ids']) : array();
     
@@ -41,7 +41,7 @@ if (isset($_POST['bulk_action']) && wp_verify_nonce($_POST['_wpnonce'], 'newslet
 }
 
 // Handle clear actions
-if (isset($_POST['clear_action']) && wp_verify_nonce($_POST['_wpnonce'], 'newsletter_queue_clear')) {
+if ($admin && isset($_POST['clear_action']) && wp_verify_nonce($_POST['_wpnonce'], 'newsletter_queue_clear')) {
     $clear_type = sanitize_text_field($_POST['clear_action']);
     
     switch ($clear_type) {
@@ -62,7 +62,7 @@ if (isset($_POST['clear_action']) && wp_verify_nonce($_POST['_wpnonce'], 'newsle
 
 // Get current filter
 $status_filter = isset($_GET['status']) ? sanitize_key($_GET['status']) : 'all';
-$view_mode = isset($_GET['view']) ? sanitize_key($_GET['view']) : 'grouped';
+$view_mode = $can_audience && ($_GET['view'] ?? '') === 'flat' ? 'flat' : 'grouped';
 
 // Get queue statistics
 $stats = array(
@@ -114,9 +114,9 @@ $total_items = $wpdb->get_var("SELECT COUNT(*) FROM {$queue_table} q WHERE {$whe
 $total_pages = ceil($total_items / $per_page);
 
 // Get queue items for flat view or expanded newsletter
-$expanded_newsletter = isset($_GET['expand']) ? intval($_GET['expand']) : 0;
+$expanded_newsletter = $can_audience && isset($_GET['expand']) ? intval($_GET['expand']) : 0;
 
-$queue_items = $wpdb->get_results($wpdb->prepare(
+$queue_items = $view_mode !== 'flat' ? array() : $wpdb->get_results($wpdb->prepare(
     "SELECT q.*, n.name as newsletter_name, n.subject as newsletter_subject
      FROM {$queue_table} q
      LEFT JOIN {$newsletters_table} n ON q.newsletter_id = n.id
@@ -192,11 +192,14 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                 <?php else: ?>
                     <span class="dashicons dashicons-warning" style="color: #d63638;"></span>
                     <?php _e('Cron not scheduled', 'azure-plugin'); ?>
-                    <button type="button" class="button button-small" id="fix-cron-btn"><?php _e('Fix', 'azure-plugin'); ?></button>
+                    <?php if ($admin): ?>
+                        <button type="button" class="button button-small" id="fix-cron-btn"><?php _e('Fix', 'azure-plugin'); ?></button>
+                    <?php endif; ?>
                 <?php endif; ?>
             </span>
         </div>
         
+        <?php if ($admin): ?>
         <div class="right-actions">
             <form method="post" style="display: inline;">
                 <?php wp_nonce_field('newsletter_queue_clear'); ?>
@@ -220,13 +223,14 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                 <?php endif; ?>
             </form>
         </div>
+        <?php endif; ?>
     </div>
     
     <!-- Queue Table -->
     <form method="post" id="queue-form">
-        <?php wp_nonce_field('newsletter_queue_bulk'); ?>
-        
         <div class="tablenav top">
+            <?php if ($admin): ?>
+            <?php wp_nonce_field('newsletter_queue_bulk'); ?>
             <div class="alignleft actions bulkactions">
                 <select name="bulk_action" id="bulk-action-selector">
                     <option value=""><?php _e('Bulk Actions', 'azure-plugin'); ?></option>
@@ -235,8 +239,9 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                 </select>
                 <button type="submit" class="button action"><?php _e('Apply', 'azure-plugin'); ?></button>
             </div>
+            <?php endif; ?>
             
-            <?php if ($total_pages > 1): ?>
+            <?php if ($view_mode === 'flat' && $total_pages > 1): ?>
             <div class="tablenav-pages">
                 <span class="displaying-num">
                     <?php printf(_n('%s item', '%s items', $total_items, 'azure-plugin'), number_format($total_items)); ?>
@@ -258,6 +263,7 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
             <?php endif; ?>
         </div>
         
+        <?php if ($can_audience): ?>
         <!-- View Toggle -->
         <div class="view-toggle" style="margin-bottom: 10px;">
             <a href="<?php echo add_query_arg('view', 'grouped'); ?>" 
@@ -272,6 +278,7 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
             </a>
         </div>
         
+        <?php endif; ?>
         <?php if ($view_mode === 'grouped'): ?>
         <!-- Grouped View -->
         <table class="wp-list-table widefat fixed queue-table grouped-queue">
@@ -308,10 +315,12 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                 <tr class="newsletter-group-row <?php echo $is_expanded ? 'expanded' : ''; ?>" 
                     data-newsletter-id="<?php echo esc_attr($group->newsletter_id); ?>">
                     <td class="column-expand">
+                        <?php if ($can_audience): ?>
                         <button type="button" class="toggle-expand button-link" 
                                 onclick="toggleNewsletterGroup(<?php echo esc_attr($group->newsletter_id); ?>)">
                             <span class="dashicons <?php echo $is_expanded ? 'dashicons-arrow-down-alt2' : 'dashicons-arrow-right-alt2'; ?>"></span>
                         </button>
+                        <?php endif; ?>
                     </td>
                     <td class="column-newsletter">
                         <strong>
@@ -365,6 +374,7 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                         </div>
                     </td>
                 </tr>
+                <?php if ($can_audience): ?>
                 <!-- Expandable Detail Rows -->
                 <tr class="newsletter-detail-container" id="details-<?php echo esc_attr($group->newsletter_id); ?>" 
                     style="<?php echo $is_expanded ? '' : 'display: none;'; ?>">
@@ -438,6 +448,7 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                         </div>
                     </td>
                 </tr>
+                <?php endif; ?>
                 <?php endforeach; ?>
                 <?php endif; ?>
             </tbody>
@@ -449,7 +460,7 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
             <thead>
                 <tr>
                     <td class="manage-column column-cb check-column">
-                        <input type="checkbox" id="cb-select-all">
+                        <?php if ($admin): ?><input type="checkbox" id="cb-select-all"><?php endif; ?>
                     </td>
                     <th class="column-status"><?php _e('Status', 'azure-plugin'); ?></th>
                     <th class="column-recipient"><?php _e('Recipient', 'azure-plugin'); ?></th>
@@ -477,7 +488,7 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                 <?php foreach ($queue_items as $item): ?>
                 <tr>
                     <th scope="row" class="check-column">
-                        <input type="checkbox" name="queue_ids[]" value="<?php echo esc_attr($item->id); ?>">
+                        <?php if ($admin): ?><input type="checkbox" name="queue_ids[]" value="<?php echo esc_attr($item->id); ?>"><?php endif; ?>
                     </th>
                     <td class="column-status">
                         <span class="status-badge status-<?php echo esc_attr($item->status); ?>">
@@ -492,9 +503,13 @@ $next_cron = wp_next_scheduled('azure_newsletter_process_queue');
                     </td>
                     <td class="column-newsletter">
                         <?php if ($item->newsletter_name): ?>
+                        <?php if ($can_draft): ?>
                         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new&id=' . $item->newsletter_id); ?>">
                             <?php echo esc_html($item->newsletter_name); ?>
                         </a>
+                        <?php else: ?>
+                            <?php echo esc_html($item->newsletter_name); ?>
+                        <?php endif; ?>
                         <br><small><?php echo esc_html($item->newsletter_subject); ?></small>
                         <?php else: ?>
                         <span class="na">#<?php echo esc_html($item->newsletter_id); ?></span>
@@ -942,6 +957,7 @@ jQuery(document).ready(function($) {
         });
     });
     
+    <?php if ($admin): ?>
     // Fix cron button
     $('#fix-cron-btn').on('click', function() {
         var btn = $(this);
@@ -960,8 +976,9 @@ jQuery(document).ready(function($) {
         });
     });
     
+    <?php endif; ?>
     // Click on group row to toggle
-    $('.newsletter-group-row').on('click', function(e) {
+    $('.newsletter-group-row:has(.toggle-expand)').on('click', function(e) {
         if (!$(e.target).closest('.toggle-expand').length) {
             var newsletterId = $(this).data('newsletter-id');
             toggleNewsletterGroup(newsletterId);

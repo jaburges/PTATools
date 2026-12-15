@@ -391,10 +391,13 @@ class Azure_Volunteer_Signup {
      * @return array<int, array>
      */
     public static function rest_sheet_summaries($sheets = null) {
+        if (!self::user_can_manage_sheets()) {
+            return array();
+        }
         $sheets = is_array($sheets) ? $sheets : self::get_sheets('all');
         $out = array();
         foreach ($sheets as $sheet) {
-            if (!is_object($sheet)) {
+            if (!self::user_can_manage_sheet($sheet)) {
                 continue;
             }
             if (!empty($sheet->is_template) || ($sheet->status ?? '') === 'trashed') {
@@ -431,7 +434,7 @@ class Azure_Volunteer_Signup {
      */
     public static function rest_sheet_detail($id) {
         $sheet = self::get_sheet((int) $id);
-        if (!$sheet) {
+        if (!self::user_can_manage_sheet($sheet)) {
             return null;
         }
         $activities_out = array();
@@ -2617,21 +2620,41 @@ class Azure_Volunteer_Signup {
     // Admin AJAX — save sheet + activities
     // ──────────────────────────────────────────────
 
-    /**
-     * Azure AD users reach Calendar → Volunteer through access_pta_tools.
-     * They do not have manage_options, so sheet CRUD cannot require that.
-     */
+    /** Page / new sheet access only. Existing records need user_can_manage_sheet(). */
     public static function user_can_manage_sheets() {
-        if (!function_exists('current_user_can')) {
+        return self::user_can_manage_all_sheets()
+            || (function_exists('current_user_can') && current_user_can('pta_volunteer_assigned') && get_current_user_id() > 0);
+    }
+
+    public static function user_can_manage_all_sheets() {
+        return function_exists('current_user_can') && (current_user_can('manage_options') || current_user_can('pta_volunteer_all'));
+    }
+
+    /**
+     * Pass a stored sheet, never posted creator IDs or event membership.
+     * Additional organizers need a trusted sheet-ID → WP user-ID mapping
+     * via pta_volunteer_sheet_user_assigned; the table only has created_by.
+     */
+    public static function user_can_manage_sheet($sheet) {
+        if (!is_object($sheet) || (int) ($sheet->id ?? 0) <= 0) {
             return false;
         }
-        if (current_user_can('manage_options')) {
+        if (self::user_can_manage_all_sheets()) {
             return true;
         }
-        $cap = class_exists('Azure_Admin_Menu_Customizer')
-            ? Azure_Admin_Menu_Customizer::CAP
-            : 'access_pta_tools';
-        return current_user_can($cap);
+        // A template save always rewrites other dates, including future syncs.
+        if (!empty($sheet->is_template) || ($sheet->status ?? '') === 'trashed' || !self::user_can_manage_sheets()) {
+            return false;
+        }
+        $user_id = (int) get_current_user_id();
+        return (int) ($sheet->created_by ?? 0) === $user_id
+            || true === apply_filters('pta_volunteer_sheet_user_assigned', false, (int) $sheet->id, $user_id);
+    }
+
+    public static function can_link_event($event_id) {
+        return self::user_can_manage_all_sheets()
+            || (self::user_can_manage_sheets() && class_exists('Azure_Event_CPT')
+                && Azure_Event_CPT::assigned_to_current_user($event_id, 'pta_volunteer_assigned'));
     }
 
     public function ajax_save_sheet() {
@@ -2643,12 +2666,17 @@ class Azure_Volunteer_Signup {
         global $wpdb;
         $sheets_t = Azure_Database::get_table_name('volunteer_sheets');
         $activities_t = Azure_Database::get_table_name('volunteer_activities');
+        $sheet_id    = absint($_POST['sheet_id'] ?? 0);
+        $existing_sheet = $sheet_id ? self::get_sheet($sheet_id) : null;
+        if (($sheet_id && !self::user_can_manage_sheet($existing_sheet))
+            || ((!empty($_POST['is_recurring']) || !empty($_POST['apply_to_series'])) && !self::user_can_manage_all_sheets())) {
+            wp_send_json_error('Permission denied.', 403);
+        }
         self::ensure_recurring_columns();
         self::ensure_audience_columns();
         self::ensure_group_columns();
         self::ensure_donate_columns();
 
-        $sheet_id    = absint($_POST['sheet_id'] ?? 0);
         $title       = sanitize_text_field($_POST['title'] ?? '');
         $description = sanitize_textarea_field($_POST['description'] ?? '');
         // `pta_event_id` is the new field; accept the legacy `tec_event_id` POST
@@ -2674,6 +2702,18 @@ class Azure_Volunteer_Signup {
 
         $new_event_title = sanitize_text_field($_POST['new_event_title'] ?? '');
         $event_id = 0;
+        // Resolve permissions before resolve_assigned_event_id can publish a post.
+        if ($assign && !$is_recurring) {
+            $event_choice = is_scalar($event_choice) ? trim((string) $event_choice) : '';
+            if (in_array($event_choice, array('__new__', 'new'), true)) {
+                if (!current_user_can('manage_options') && !current_user_can('publish_posts')) {
+                    wp_send_json_error('Permission denied.', 403);
+                }
+            } elseif (absint($event_choice) !== (int) ($existing_sheet->pta_event_id ?? 0)
+                && !self::can_link_event(absint($event_choice))) {
+                wp_send_json_error('Permission denied.', 403);
+            }
+        }
         if ($is_recurring) {
             $event_id = absint($event_choice);
             if (!$event_id || (function_exists('get_post_type') && get_post_type($event_id) !== 'pta_event')) {
@@ -2712,7 +2752,6 @@ class Azure_Volunteer_Signup {
             }
         }
 
-        $existing_sheet = $sheet_id ? self::get_sheet($sheet_id) : null;
         $editing_instance = $existing_sheet && empty($existing_sheet->is_template) && !empty($existing_sheet->template_id);
         $make_template = $is_recurring && !$editing_instance;
 
@@ -2861,7 +2900,7 @@ class Azure_Volunteer_Signup {
      */
     public function ajax_series_preview() {
         check_ajax_referer('azure_plugin_nonce', 'nonce');
-        if (!self::user_can_manage_sheets()) {
+        if (!self::user_can_manage_all_sheets()) {
             wp_send_json_error('Permission denied.');
         }
         $template = self::get_sheet(absint($_POST['sheet_id'] ?? 0));
@@ -2890,8 +2929,9 @@ class Azure_Volunteer_Signup {
         }
 
         $sheet_id = absint($_POST['sheet_id'] ?? 0);
-        if (!$sheet_id) {
-            wp_send_json_error('Invalid sheet.');
+        if (!self::user_can_manage_sheet(self::get_sheet($sheet_id))
+            || (!empty($_POST['series']) && !self::user_can_manage_all_sheets())) {
+            wp_send_json_error('Permission denied.', 403);
         }
 
         if (!empty($_POST['series'])) {
@@ -2982,7 +3022,7 @@ class Azure_Volunteer_Signup {
         }
         check_admin_referer('azure_volunteer_export_' . $sheet_id);
         $sheet = self::get_sheet($sheet_id);
-        if (!$sheet) {
+        if (!self::user_can_manage_sheet($sheet)) {
             wp_die(esc_html__('Sheet not found.', 'azure-plugin'), 404);
         }
         $activities = self::get_activities($sheet_id);
@@ -3010,7 +3050,7 @@ class Azure_Volunteer_Signup {
 
         $id = absint($_GET['sheet_id'] ?? $_POST['sheet_id'] ?? 0);
         $sheet = self::get_sheet($id);
-        if (!$sheet) {
+        if (!self::user_can_manage_sheet($sheet)) {
             wp_send_json_error('Sheet not found.');
         }
         $activities = self::get_activities($id);
@@ -3030,6 +3070,10 @@ class Azure_Volunteer_Signup {
         $event_title = '';
         if ($event_id && function_exists('get_the_title')) {
             $event_title = (string) get_the_title($event_id);
+        }
+        unset($sheet->outlook_calendar_id, $sheet->created_by);
+        if (empty($sheet->is_template)) {
+            unset($sheet->series_key);
         }
         wp_send_json_success(array(
             'sheet'       => $sheet,
@@ -3135,7 +3179,7 @@ class Azure_Volunteer_Signup {
         echo '<section class="pta-event-volunteer-signups">';
         echo '<h2 class="pta-event-section">' . esc_html__('Volunteer Sign Up', 'azure-plugin') . '</h2>';
         foreach ($sheets as $sheet) {
-            if (function_exists('current_user_can') && self::user_can_manage_sheets()) {
+            if (self::user_can_manage_sheet($sheet)) {
                 $edit = admin_url('admin.php?page=azure-plugin-volunteer&edit_sheet=' . (int) $sheet->id);
                 echo '<p class="azure-vs-admin-edit"><a href="' . esc_url($edit) . '">' . esc_html__('Edit this event’s sign-up sheet', 'azure-plugin') . '</a></p>';
             }
@@ -3672,7 +3716,7 @@ class Azure_Volunteer_Signup {
         if (empty($_POST['azure_volunteer_reminder_settings'])) {
             return;
         }
-        if (!self::user_can_manage_sheets()) {
+        if (!current_user_can('manage_options')) {
             return;
         }
         check_admin_referer('azure_volunteer_reminder_settings');

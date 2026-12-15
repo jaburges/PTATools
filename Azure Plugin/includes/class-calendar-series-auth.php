@@ -221,7 +221,7 @@ class Azure_Calendar_Series_Auth {
     public function get_series_token() {
         $conn = get_option(self::OPTION, array());
         if (!is_array($conn) || empty($conn['status'])) {
-            return new WP_Error('delegated_not_connected', 'No Microsoft account is connected for the Calendar module (sync and series). An administrator clicks Connect on PTA Tools → Calendar → Series.');
+            return new WP_Error('delegated_not_connected', 'No Microsoft account is connected for the Calendar module (sync and series). An administrator clicks Connect on PTA Tools → Calendar → Settings.');
         }
         if ($conn['status'] !== 'connected') {
             return new WP_Error('delegated_reconnect', self::reconnect_message($conn));
@@ -378,7 +378,7 @@ class Azure_Calendar_Series_Auth {
     private static function reconnect_message(array $conn) {
         $who = (string) ($conn['account'] ?? '');
         return sprintf(
-            'The Microsoft sign-in for the Calendar module%s has expired or was revoked%s. Calendar sync and series are paused until an administrator clicks Reconnect on PTA Tools → Calendar → Series.',
+            'The Microsoft sign-in for the Calendar module%s has expired or was revoked%s. Calendar sync and series are paused until an administrator clicks Reconnect on PTA Tools → Calendar → Settings.',
             $who !== '' ? " ({$who})" : '',
             !empty($conn['last_error']) ? ' (' . $conn['last_error'] . ')' : ''
         );

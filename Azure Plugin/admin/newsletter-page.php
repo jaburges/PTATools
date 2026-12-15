@@ -7,15 +7,28 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-// Get settings for the module
-$settings = Azure_Settings::get_all_settings();
-
-// Determine current tab
-$current_tab = isset($_GET['tab']) ? sanitize_key($_GET['tab']) : 'campaigns';
-$valid_tabs = array('campaigns', 'templates', 'lists', 'unsubscribed', 'queue', 'statistics', 'settings');
-if (!in_array($current_tab, $valid_tabs)) {
-    $current_tab = 'campaigns';
+$admin = current_user_can('manage_options');
+$can_draft = $admin || current_user_can('pta_newsletter_draft');
+$can_send = $admin || current_user_can('pta_newsletter_send');
+$can_templates = $admin || current_user_can('pta_newsletter_templates');
+$can_audience = $admin || current_user_can('pta_newsletter_audience');
+$valid_tabs = array_merge(
+    $can_draft || $can_send ? array('campaigns') : array(),
+    $can_templates ? array('templates') : array(),
+    $can_audience ? array('lists', 'unsubscribed') : array(),
+    $can_send ? array('queue') : array(),
+    $can_templates ? array('statistics') : array(),
+    $admin ? array('settings') : array()
+);
+$current_tab = isset($_GET['tab']) ? sanitize_key($_GET['tab']) : ($valid_tabs[0] ?? '');
+$editor = ($_GET['action'] ?? '') === 'new';
+$template_editor = !empty($_GET['save_as_template']) || (int) ($_GET['edit_template'] ?? 0) > 0;
+if (!in_array($current_tab, $valid_tabs, true)
+    || ($editor && ($template_editor ? !$can_templates : !$can_draft))
+    || ($editor && !empty($_GET['id']) && !$can_draft)) {
+    wp_die(esc_html__('Permission denied.', 'azure-plugin'), 403);
 }
+$settings = Azure_Settings::get_all_settings();
 ?>
 
 <div class="wrap azure-newsletter-wrap">
@@ -25,24 +38,31 @@ if (!in_array($current_tab, $valid_tabs)) {
     </h1>
     
     <?php
-    if (class_exists('Azure_Home_Screen')) {
+    if ($admin && !$editor && $current_tab === 'settings' && class_exists('Azure_Home_Screen')) {
         Azure_Home_Screen::render_module_switch('newsletter', __('Newsletters, lists, and sending.', 'azure-plugin'));
     }
     ?>
     
     <nav class="nav-tab-wrapper wp-clearfix">
+        <?php if ($can_draft || $can_send): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=campaigns'); ?>" 
            class="nav-tab <?php echo $current_tab === 'campaigns' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-email"></span> <?php _e('Campaigns', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($can_draft): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new'); ?>" 
            class="nav-tab nav-tab-create">
             <span class="dashicons dashicons-plus-alt"></span> <?php _e('Create New', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($can_templates): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=templates'); ?>" 
            class="nav-tab <?php echo $current_tab === 'templates' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-layout"></span> <?php _e('Templates', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($can_audience): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=lists'); ?>" 
            class="nav-tab <?php echo $current_tab === 'lists' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-groups"></span> <?php _e('Lists', 'azure-plugin'); ?>
@@ -51,24 +71,31 @@ if (!in_array($current_tab, $valid_tabs)) {
            class="nav-tab <?php echo $current_tab === 'unsubscribed' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-dismiss"></span> <?php _e('Unsubscribed', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($can_send): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=queue'); ?>" 
            class="nav-tab <?php echo $current_tab === 'queue' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-list-view"></span> <?php _e('Queue', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($can_templates): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=statistics'); ?>" 
            class="nav-tab <?php echo $current_tab === 'statistics' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-chart-bar"></span> <?php _e('Statistics', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
+        <?php if ($admin): ?>
         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=settings'); ?>" 
            class="nav-tab <?php echo $current_tab === 'settings' ? 'nav-tab-active' : ''; ?>">
             <span class="dashicons dashicons-admin-generic"></span> <?php _e('Settings', 'azure-plugin'); ?>
         </a>
+        <?php endif; ?>
     </nav>
     
     <div class="tab-content">
         <?php
         // Check for editor action first
-        if (isset($_GET['action']) && $_GET['action'] === 'new') {
+        if ($editor) {
             include AZURE_PLUGIN_PATH . 'admin/newsletter-editor.php';
         } else {
             // Include the appropriate tab content

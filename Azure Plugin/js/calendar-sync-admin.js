@@ -363,6 +363,9 @@
     // -----------------------------------------------------------------
 
     $(function () {
+        if (!nonce || !document.getElementById('calendar-mapping-form')) {
+            return;
+        }
         // Add mapping button
         $(document).on('click', '#add-calendar-mapping', function () {
             resetMappingModal();

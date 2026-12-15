@@ -2,16 +2,15 @@
 /**
  * Door check-in for the PTSA Board app: /wp-json/ptsa/v1/tickets/*
  *
- * Routes are registered by Azure_PTSA_REST_API with its Entra sign-in
- * check, so most callers are signed-in board accounts; anyone who can sign
- * in to the app may scan, with no further capability check.
+ * Azure_PTSA_REST_API verifies sign-in. Check operational capabilities
+ * separately: delegated scanners may only admit at assigned performances.
  *
  * Volunteers without a sign-in exchange a performance's door PIN for a
  * door token (POST /tickets/door) and send it as `Authorization: Door
  * <token>`. That only reaches checkin, lookup and undo, only for that
  * performance, and the answers leave out the counter, seat and who
  * scanned. The performance list and door list stay sign-in only, and the
- * seat map (buyers' contact details) also needs manage_woocommerce.
+ * seat map requires separate seat access.
  *
  * @package AzurePlugin
  */
@@ -110,10 +109,20 @@ class Azure_PTSA_REST_Tickets {
         if ($off = self::module_off()) {
             return $off;
         }
+        $full = self::full_door_access();
+        if (!$full && !current_user_can('pta_ticket_scan') && !current_user_can('pta_ticket_seats')) {
+            return self::forbidden();
+        }
         $cutoff = Azure_Tickets_Config::now() - self::PAST_GRACE;
         $out = array();
         foreach (self::performance_ids() as $performance) {
+            if (!$full && !Azure_Tickets_Module::can_scan($performance) && !Azure_Tickets_Module::can_manage_seats($performance)) {
+                continue;
+            }
             $row = self::performance($performance);
+            if (!$full) {
+                unset($row['door_pin']);
+            }
             if ($row['starts_at'] && $row['starts_at'] < $cutoff) {
                 continue;
             }
@@ -150,6 +159,9 @@ class Azure_PTSA_REST_Tickets {
         if ($off = self::module_off()) {
             return $off;
         }
+        if (!self::full_door_access()) {
+            return self::forbidden();
+        }
         $id = (int) $req['id'];
         if (!Azure_Tickets_Config::is_performance($id)) {
             return self::not_found();
@@ -161,8 +173,7 @@ class Azure_PTSA_REST_Tickets {
 
     /**
      * The Visualizer's seat map for one performance, laid out for the app.
-     * It shows buyers' names, emails and phone numbers, so like the
-     * Visualizer tab it needs manage_woocommerce.
+     * The delegated view removes buyers' contact details and order links.
      */
     public static function get_seats(WP_REST_Request $req) {
         if ($off = self::module_off()) {
@@ -171,19 +182,22 @@ class Azure_PTSA_REST_Tickets {
         if (!class_exists('Azure_Tickets_Visualizer')) {
             require_once __DIR__ . '/class-tickets-visualizer.php';
         }
-        if (!current_user_can(Azure_Tickets_Visualizer::CAP)) {
-            return new WP_Error('ptsa_tickets_seats_forbidden', 'The seat map shows buyers\' details, so only shop managers and administrators can see it.', array('status' => 403));
-        }
         $id = (int) $req['id'];
+        if (!Azure_Tickets_Module::can_manage_seats($id)) {
+            return new WP_Error('ptsa_tickets_seats_forbidden', 'You cannot view seating for this performance.', array('status' => 403));
+        }
         if (!Azure_Tickets_Config::is_performance($id)) {
             return self::not_found();
         }
-        $snap = Azure_Tickets_Visualizer::snapshot($id);
+        $snap = Azure_Tickets_Visualizer::viewer_snapshot($id);
         if (!$snap) {
             return new WP_Error('ptsa_tickets_no_seats', 'This performance has no seating plan.', array('status' => 404));
         }
         $map = Azure_Tickets_Visualizer::app_map($snap);
         $map['performance'] = self::performance($id);
+        if (!self::full_door_access()) {
+            unset($map['performance']['door_pin']);
+        }
         return rest_ensure_response($map);
     }
 
@@ -210,6 +224,10 @@ class Azure_PTSA_REST_Tickets {
         }
         $body = $req->get_json_params() ?: array();
         $product_id = (int) ($body['product_id'] ?? 0);
+        $limited = !self::$door && !self::full_door_access();
+        if ($limited && (!$check_in || !Azure_Tickets_Module::can_scan($product_id))) {
+            return self::forbidden();
+        }
         if (!Azure_Tickets_Config::is_performance($product_id)) {
             return new WP_Error('ptsa_tickets_performance', 'Choose a performance first.', array('status' => 400));
         }
@@ -227,13 +245,18 @@ class Azure_PTSA_REST_Tickets {
         $checkin = new Azure_Tickets_Checkin();
         $user = self::$door ? 0 : get_current_user_id();
         $result = $check_in ? $checkin->check_in($code, $user, $product_id) : $checkin->look_up($code, $product_id);
-        $result['stats'] = self::stats($product_id);
-        return rest_ensure_response(self::for_caller($result));
+        if (!$limited && !self::$door) {
+            $result['stats'] = self::stats($product_id);
+        }
+        return rest_ensure_response(self::for_caller($result, $limited));
     }
 
     public static function undo(WP_REST_Request $req) {
         if ($off = self::module_off()) {
             return $off;
+        }
+        if (!self::$door && !self::full_door_access()) {
+            return self::forbidden();
         }
         global $wpdb;
         $id = (int) $req['id'];
@@ -258,9 +281,13 @@ class Azure_PTSA_REST_Tickets {
      * Door-token callers get the outcome, ticket number and name only:
      * no counter, seat or who scanned.
      */
-    private static function for_caller(array $result) {
-        if (!self::$door) {
+    private static function for_caller(array $result, $limited = false) {
+        if (!self::$door && !$limited) {
             return $result;
+        }
+        // A refusal normally includes the *other* night's attendee and event.
+        if (($result['status'] ?? '') === 'wrong_performance') {
+            return array('success' => false, 'status' => 'not_found', 'message' => __('Ticket not found', 'azure-plugin'));
         }
         unset($result['stats']);
         if (isset($result['ticket']) && is_array($result['ticket'])) {
@@ -271,6 +298,14 @@ class Azure_PTSA_REST_Tickets {
 
     private static function door_scope() {
         return new WP_Error('ptsa_tickets_door_scope', 'This scanner is only open for one performance.', array('status' => 403));
+    }
+
+    private static function full_door_access() {
+        return Azure_Tickets_Module::can_scan_all() || current_user_can('manage_woocommerce');
+    }
+
+    private static function forbidden() {
+        return new WP_Error('ptsa_tickets_forbidden', 'You cannot perform this ticket operation.', array('status' => 403));
     }
 
     /**

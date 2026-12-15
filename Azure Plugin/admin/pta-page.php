@@ -3,6 +3,19 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once dirname(__DIR__) . '/includes/class-pta-roster-access.php';
+
+$can_manage_roster = Azure_PTA_Roster_Access::can_manage();
+if (!$can_manage_roster && !current_user_can('pta_directory_view') && !current_user_can('pta_assignment_propose')) {
+    wp_die('You do not have access to the PTA directory.', '', array('response' => 403));
+}
+
+// Keep officer requests out of the management data queries and inline scripts.
+if (!$can_manage_roster) {
+    include __DIR__ . '/pta-directory.php';
+    return;
+}
+
 // Get PTA statistics
 $pta_manager = null;
 $departments = array();
@@ -64,6 +77,7 @@ if (class_exists('Azure_PTA_Database')) {
 
 <div class="wrap">
     <h1>PTA Tools - PTA Roles & Organization</h1>
+    <?php include __DIR__ . '/pta-duty-proposals.php'; ?>
     
     <!-- Module Toggle Section -->
     <div class="module-status-section">
@@ -165,6 +179,9 @@ if (class_exists('Azure_PTA_Database')) {
                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-pta-role-editor'); ?>" class="button">
                     <span class="dashicons dashicons-admin-users"></span>
                     Role Editor
+                </a>
+                <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-access')); ?>" class="button">
+                    Automatic access &amp; department members
                 </a>
 
                 <button type="button" class="button test-pta-sync">
@@ -808,7 +825,7 @@ jQuery(document).ready(function($) {
         var button = $(this);
         var originalHtml = button.html();
         
-        if (!confirm('⚠️ Warning: This will DELETE all existing roles and departments and recreate them from the CSV file.\n\nAny custom roles or departments you added will be lost.\n\nAre you sure you want to continue?')) {
+        if (!confirm('Import missing default departments and roles from CSV? Existing assignments will be preserved.')) {
             return;
         }
         
@@ -838,7 +855,7 @@ jQuery(document).ready(function($) {
         var button = $(this);
         var originalHtml = button.html();
         
-        if (!confirm('📥 One-Time Pull from Azure AD\n\nThis will:\n✓ Fetch all users from Azure AD\n✓ Read their jobTitle field (comma-separated roles)\n✓ Assign matching PTA roles to WordPress users\n\nNote: This is a ONE-TIME import. After this, WordPress will be the source of truth and changes will sync TO Azure AD.\n\nContinue?')) {
+        if (!confirm('Import Azure AD job titles for review in Manage People? No roles will be assigned.')) {
             return;
         }
         
@@ -1136,6 +1153,9 @@ jQuery(document).ready(function($) {
                         '<span style="color: orange;">⚠ Local Only</span>';
                     
                     var jobTitle = user.job_title ? ptaEscHtml(user.job_title) : '<em style="color: #999;">Not set</em>';
+                    if (user.azure_job_title) {
+                        jobTitle += '<br><small>Azure AD (reference only): ' + ptaEscHtml(user.azure_job_title) + '</small>';
+                    }
                     var lastLogin = user.last_login ? 
                         ptaEscHtml(new Date(user.last_login).toLocaleDateString()) : 
                         '<em style="color: #999;">Never</em>';
@@ -1381,6 +1401,7 @@ jQuery(document).ready(function($) {
                     var statusText = assignedCount >= maxOccupants ? 'Filled' : (assignedCount > 0 ? 'Partially Filled' : 'Open');
                     
                     var actions = '<button type="button" class="button button-small view-role-assignments" data-role-id="' + role.id + '">View Assignments</button>';
+                    actions += ' <a class="button button-small" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-access')); ?>&amp;source=r' + Number(role.id) + '">Access rules</a>';
                     actions += ' <button type="button" class="button button-small edit-role-btn" data-role-id="' + role.id + '">Edit</button>';
                     actions += ' <button type="button" class="button button-small button-link-delete delete-role-btn" data-role-id="' + role.id + '">Delete</button>';
                     
@@ -3381,6 +3402,9 @@ jQuery(document).ready(function($) {
                                 <button type="button" class="button dept-manage-assignments-btn" data-dept-id="${dept.id}">
                                     <span class="dashicons dashicons-admin-users" style="vertical-align: middle;"></span> Manage Assignments
                                 </button>
+                                <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-access')); ?>&amp;source=d${Number(dept.id)}">
+                                    Department members &amp; access
+                                </a>
                                 <a href="${azure_plugin_ajax.admin_url || '/wp-admin/'}admin.php?page=azure-plugin-pta-groups&dept=${dept.id}" class="button">
                                     <span class="dashicons dashicons-admin-network" style="vertical-align: middle;"></span> O365 Group Mappings
                                 </a>

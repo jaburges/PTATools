@@ -136,12 +136,46 @@ final class Azure_Newsletter_Draft_Store {
         return $wpdb->insert($table, $data) === 1 ? (int) $wpdb->insert_id : self::db_error();
     }
 
-    /** @internal Only the nonce-checked admin builder may create or schedule. */
+    /** @internal Builder only. Editing queued content changes the outgoing mail. */
     public static function save_builder($id, array $data) {
-        if (!current_user_can('manage_options')) {
+        if (current_user_can('manage_options')) {
+            return self::persist((int) $id, $data);
+        }
+        if (!current_user_can('pta_newsletter_draft')) {
             return new WP_Error('newsletter_forbidden', 'Permission denied.', array('status' => 403));
         }
-        return self::persist((int) $id, $data);
+        if (current_user_can('pta_newsletter_send')) {
+            return self::persist((int) $id, $data);
+        }
+        if (($data['status'] ?? '') !== 'draft' || isset($data['scheduled_at']) || isset($data['sent_at'])) {
+            return new WP_Error('newsletter_forbidden', 'Sending permission required.', array('status' => 403));
+        }
+        if ($id <= 0) {
+            return self::persist(0, $data);
+        }
+        $row = self::get($id);
+        if (is_wp_error($row)) {
+            return $row;
+        }
+        $saved = self::commit($row, self::revision($row), $data);
+        return is_wp_error($saved) ? $saved : (int) $id;
+    }
+
+    /** Approve exactly the saved draft shown in Quick View, without editing it. */
+    public static function schedule_reviewed($id, $revision, $scheduled_at) {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_send')) {
+            return new WP_Error('newsletter_forbidden', 'Sending permission required.', array('status' => 403));
+        }
+        $row = self::get($id);
+        if (is_wp_error($row)) {
+            return $row;
+        }
+        $lists = json_decode($row['recipient_lists'] ?? '', true);
+        if (empty($row['subject']) || empty($row['content_html']) || !is_email($row['from_email'] ?? '')
+            || !is_array($lists) || !$lists) {
+            return new WP_Error('newsletter_incomplete', 'Complete the draft and select recipients before sending.');
+        }
+        return self::commit($row, $revision, array('status' => 'scheduled', 'scheduled_at' => $scheduled_at));
     }
 
     /**

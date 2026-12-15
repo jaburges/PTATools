@@ -299,7 +299,7 @@ $t->check(
 $volunteer = src($plugin_dir, 'includes/class-volunteer-signup.php');
 
 foreach (array(
-    array($tickets,   'ajax_validate_ticket', 'scan_tickets',  'ticket lookup'),
+    array($tickets,   'can_scan_all',         'scan_tickets',  'unrestricted ticket lookup'),
     array($tickets,   'ajax_get_venue',       'manage_options', 'venue lookup'),
 ) as list($body, $method, $cap, $label)) {
     $found = preg_match('/function ' . preg_quote($method, '/') . '\(\).*?\n    }/s', $body, $m) === 1;
@@ -311,14 +311,16 @@ foreach (array(
         );
     }
 }
+$t->check(preg_match('/function ajax_validate_ticket\(\).*?if \(!self::can_scan_all\(\)\).*?wp_send_json_error/s', $tickets) === 1,
+    'ticket lookup requires unrestricted scan rights');
 
 $t->check(strpos($volunteer, 'function user_can_manage_sheets') !== false, 'volunteer sheet CRUD has a shared capability check');
 $t->check(strpos($volunteer, "current_user_can('manage_options')") !== false, 'administrators can manage volunteer sheets');
-$t->check(strpos($volunteer, "'access_pta_tools'") !== false, 'Azure AD users with PTA Tools access can manage volunteer sheets');
+$t->check(strpos($volunteer, "'access_pta_tools'") === false, 'workspace access does not grant volunteer records');
 foreach (array('ajax_save_sheet', 'ajax_delete_sheet', 'ajax_get_sheet') as $method) {
     $found = preg_match('/function ' . $method . '\(\).*?\n    }/s', $volunteer, $m) === 1;
     $t->check($found, "volunteer {$method} is present");
-    $t->check($found && strpos($m[0], 'user_can_manage_sheets()') !== false, "volunteer {$method} uses the PTA Tools capability, not only manage_options");
+    $t->check($found && strpos($m[0], 'user_can_manage_sheet(') !== false, "volunteer {$method} checks the stored sheet");
 }
 
 // ---------------------------------------------------------------------------

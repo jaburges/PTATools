@@ -252,10 +252,10 @@ class Azure_Tickets_Assign {
 
     /** admin-post.php?action=azure_tickets_assign_csv&product=… */
     public static function download_csv() {
-        if (!current_user_can('manage_woocommerce')) {
+        $product_id = absint($_GET['product'] ?? 0);
+        if (!Azure_Tickets_Module::can_manage_seats($product_id)) {
             wp_die(esc_html__('You can\'t download seat assignments.', 'azure-plugin'), '', array('response' => 403));
         }
-        $product_id = absint($_GET['product'] ?? 0);
         check_admin_referer('pta_assign_csv_' . $product_id);
         $ts = Azure_Tickets_Config::event_ts($product_id);
         nocache_headers();

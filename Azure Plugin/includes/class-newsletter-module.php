@@ -356,6 +356,9 @@ class Azure_Newsletter_Module {
      * Add dashboard widget
      */
     public function add_dashboard_widget() {
+        if (!current_user_can('manage_options') && !current_user_can('pta_newsletter_templates')) {
+            return;
+        }
         wp_add_dashboard_widget(
             'azure_newsletter_stats',
             __('Newsletter Statistics', 'azure-plugin'),
@@ -466,10 +469,12 @@ class Azure_Newsletter_Module {
             <?php endif; ?>
             
             <p class="newsletter-actions">
+                <?php if (current_user_can('manage_options') || current_user_can('pta_newsletter_draft')): ?>
                 <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new'); ?>" class="button button-primary">
                     <?php _e('Create Newsletter', 'azure-plugin'); ?>
                 </a>
-                <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter'); ?>" class="button">
+                <?php endif; ?>
+                <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&tab=statistics'); ?>" class="button">
                     <?php _e('View All', 'azure-plugin'); ?>
                 </a>
             </p>

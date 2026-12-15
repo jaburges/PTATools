@@ -7,6 +7,10 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+if (!class_exists('Azure_Tickets_Module') || (!Azure_Tickets_Module::can_scan_all() && !current_user_can('pta_ticket_scan'))) {
+    wp_die(esc_html__('You cannot check in tickets.', 'azure-plugin'), 403);
+}
+
 // Get available events with tickets
 global $wpdb;
 $tickets_table = $wpdb->prefix . 'azure_tickets';
@@ -22,6 +26,16 @@ $events = $wpdb->get_results("
     ORDER BY p.post_title
 ");
 
+$scan_all = Azure_Tickets_Module::can_scan_all();
+if (!$scan_all) {
+    $events = array_filter((array) $events, function ($event) {
+        return Azure_Tickets_Module::can_scan((int) $event->ID);
+    });
+    if (!$events) {
+        echo '<p>' . esc_html__('No assigned performances have tickets to scan.', 'azure-plugin') . '</p>';
+        return;
+    }
+}
 $settings = Azure_Settings::get_all_settings();
 ?>
 
@@ -36,7 +50,9 @@ $settings = Azure_Settings::get_all_settings();
         <div class="event-selector">
             <label for="checkin-event"><?php _e('Select Event:', 'azure-plugin'); ?></label>
             <select id="checkin-event">
-                <option value=""><?php _e('All Events', 'azure-plugin'); ?></option>
+                <?php if ($scan_all): ?>
+                    <option value=""><?php _e('All Events', 'azure-plugin'); ?></option>
+                <?php endif; ?>
                 <?php foreach ($events as $event): ?>
                 <option value="<?php echo $event->ID; ?>" 
                         data-total="<?php echo $event->total_tickets; ?>"
@@ -501,6 +517,7 @@ jQuery(document).ready(function($) {
             data: {
                 action: 'azure_tickets_checkin',
                 ticket_code: code,
+                product_id: $('#checkin-event').val(),
                 nonce: '<?php echo wp_create_nonce('azure_tickets_nonce'); ?>'
             },
             success: function(response) {
@@ -542,10 +559,9 @@ jQuery(document).ready(function($) {
         
         if (response.success && response.data.ticket) {
             var ticket = response.data.ticket;
-            $result.find('.result-details').html(
-                '<strong>' + ticket.attendee + '</strong><br>' +
-                ticket.event + ' - ' + ticket.seat
-            );
+            $result.find('.result-details').empty()
+                .append($('<strong>').text(ticket.attendee), $('<br>'))
+                .append(document.createTextNode(ticket.event + (ticket.seat ? ' - ' + ticket.seat : '')));
         } else if (response.data && response.data.checked_in_at) {
             $result.find('.result-details').text('Checked in at: ' + response.data.checked_in_at);
         } else {
@@ -565,13 +581,9 @@ jQuery(document).ready(function($) {
         var $list = $('#recent-list');
         $list.find('.no-checkins').remove();
         
-        var html = '<div class="checkin-item">' +
-            '<div class="attendee"><strong>' + ticket.attendee + '</strong>' +
-            '<small>' + ticket.seat + '</small></div>' +
-            '<div class="time">just now</div>' +
-            '</div>';
-        
-        $list.prepend(html);
+        var $attendee = $('<div class="attendee">').append($('<strong>').text(ticket.attendee));
+        if (ticket.seat) $attendee.append($('<small>').text(ticket.seat));
+        $list.prepend($('<div class="checkin-item">').append($attendee, $('<div class="time">just now</div>')));
         
         // Keep only last 10
         $list.find('.checkin-item:gt(9)').remove();

@@ -3,11 +3,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-$settings = Azure_Settings::get_all_settings();
-$volunteer_enabled = $settings['enable_volunteer'] ?? false;
-$sheets = class_exists('Azure_Volunteer_Signup') ? Azure_Volunteer_Signup::get_sheets() : array();
-$pta_events = class_exists('Azure_Volunteer_Signup') ? Azure_Volunteer_Signup::get_pta_events_for_dropdown() : array();
-$recurring_series = class_exists('Azure_Volunteer_Signup') ? Azure_Volunteer_Signup::get_recurring_series_for_dropdown() : array();
+$volunteer_admin = current_user_can('manage_options');
+$volunteer_loaded = class_exists('Azure_Volunteer_Signup');
+if (!$volunteer_admin && (!$volunteer_loaded || !Azure_Volunteer_Signup::user_can_manage_sheets())) {
+    wp_die(esc_html__('You cannot manage sign-ups.', 'azure-plugin'), 403);
+}
 ?>
 
 <?php if (empty($GLOBALS['azure_tab_mode'])): ?>
@@ -16,15 +16,24 @@ $recurring_series = class_exists('Azure_Volunteer_Signup') ? Azure_Volunteer_Sig
 <?php endif; ?>
 
 <?php
-if (class_exists('Azure_Home_Screen')) {
+if ($volunteer_admin && class_exists('Azure_Home_Screen')) {
     Azure_Home_Screen::render_module_switch('volunteer', __('Volunteer sign-up sheets.', 'azure-plugin'));
 }
-?>
+if (!$volunteer_loaded) {
+    if (empty($GLOBALS['azure_tab_mode'])) {
+        echo '</div>';
+    }
+    return;
+}
+$all_sheets = Azure_Volunteer_Signup::user_can_manage_all_sheets();
+$sheets = array_filter((array) Azure_Volunteer_Signup::get_sheets(), array('Azure_Volunteer_Signup', 'user_can_manage_sheet'));
+$pta_events = array_filter(Azure_Volunteer_Signup::get_pta_events_for_dropdown(), function ($event) {
+    return Azure_Volunteer_Signup::can_link_event($event['id']);
+});
+$recurring_series = $all_sheets ? Azure_Volunteer_Signup::get_recurring_series_for_dropdown() : array();
 
-<?php
-$reminder = class_exists('Azure_Volunteer_Signup')
-    ? Azure_Volunteer_Signup::reminder_settings()
-    : array('enabled' => true, 'amount' => 2, 'unit' => 'hours', 'schedule' => array(array('amount' => 2, 'unit' => 'hours', 'seconds' => 7200)));
+if ($volunteer_admin):
+$reminder = Azure_Volunteer_Signup::reminder_settings();
 $reminder_rows = !empty($reminder['schedule']) ? $reminder['schedule'] : array(array('amount' => 2, 'unit' => 'hours'));
 if (!empty($_GET['volunteer_reminder']) && $_GET['volunteer_reminder'] === 'saved'):
 ?>
@@ -118,19 +127,24 @@ if (!empty($_GET['volunteer_reminder']) && $_GET['volunteer_reminder'] === 'save
     syncRemove();
 })();
 </script>
+<?php endif; ?>
 
+<?php if ($all_sheets): ?>
 <p class="description" style="margin: 8px 0 16px;">
     <?php _e('Create a single sheet, or a recurring template that copies itself onto every event in an Outlook series. Each occurrence gets its own sheet and its own signups. Series are grouped and start collapsed. Edit or Delete on the series row changes every date, including dates you edited on their own. Expand a series and use the buttons on one date to change only that event.', 'azure-plugin'); ?>
 </p>
+<?php endif; ?>
 
 <div class="azure-module-content">
     <div class="azure-action-row" style="margin-bottom: 16px;">
         <button type="button" class="button button-primary" id="azure-vs-new-sheet">
             <span class="dashicons dashicons-plus-alt2"></span> <?php _e('New Sign-Up Sheet', 'azure-plugin'); ?>
         </button>
+        <?php if ($all_sheets): ?>
         <button type="button" class="button" id="azure-vs-new-recurring-sheet">
             <span class="dashicons dashicons-plus-alt2"></span> <?php _e('Recurring Sign-Up Sheet', 'azure-plugin'); ?>
         </button>
+        <?php endif; ?>
     </div>
 
     <?php if (empty($sheets)): ?>
@@ -170,7 +184,7 @@ if (!empty($_GET['volunteer_reminder']) && $_GET['volunteer_reminder'] === 'save
         };
         $groups = Azure_Volunteer_Signup::group_sheets_for_list($sheets);
         foreach ($groups as $group):
-            $is_series = $group['kind'] === 'series';
+            $is_series = $all_sheets && $group['kind'] === 'series';
             $parent = $group['template'] ? $group['template'] : null;
             $children = $group['sheets'];
             $series_key = '';
@@ -442,7 +456,9 @@ if (!empty($_GET['volunteer_reminder']) && $_GET['volunteer_reminder'] === 'save
                                     ><?php echo esc_html($ev['title']); ?><?php echo !empty($ev['date']) ? ' (' . esc_html(date_i18n('M j', strtotime($ev['date']))) . ')' : ''; ?></option>
                                 <?php endforeach; ?>
                             </optgroup>
+                            <?php if ($volunteer_admin || current_user_can('publish_posts')): ?>
                             <option value="__new__"><?php _e('Create new event…', 'azure-plugin'); ?></option>
+                            <?php endif; ?>
                         </select>
                         <p id="azure-vs-no-series" class="description" style="display:none;"><?php _e('No recurring Outlook events are synced yet. Sync a calendar that has a repeating event, then pick that series here.', 'azure-plugin'); ?></p>
                     </td>
@@ -640,7 +656,7 @@ jQuery(function($) {
                 $('#azure-vs-assign-event').prop('checked', eventId > 0);
                 if (eventId > 0 && $('#azure-vs-pta-event option[value="' + eventId + '"]').length === 0) {
                     var label = res.data.event_title || ('Event #' + eventId);
-                    $('#azure-vs-pta-event option[value="__new__"]').before(
+                    $('#azure-vs-pta-event').append(
                         $('<option>').attr('value', eventId).text(label)
                     );
                 }

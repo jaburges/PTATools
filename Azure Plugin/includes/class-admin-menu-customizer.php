@@ -1,7 +1,6 @@
 <?php
 /**
- * Per-role wp-admin sidebar visibility, plus the access_pta_tools cap
- * so Azure AD users can see PTA Tools.
+ * Per-role wp-admin sidebar visibility. Preferences never grant access.
  */
 
 if (!defined('ABSPATH')) {
@@ -30,23 +29,20 @@ class Azure_Admin_Menu_Customizer {
     private function __construct() {
         self::ensure_capabilities();
         add_action('admin_menu', array($this, 'snapshot_menu'), 9998);
-        add_action('admin_menu', array($this, 'apply_hidden_items'), 9999);
+        // WordPress still needs the submenu to resolve and authorize direct
+        // links after admin_menu. Hide preferences only before menu rendering.
+        add_action('admin_head', array($this, 'apply_hidden_items'), 1);
         add_action('wp_ajax_azure_save_admin_menu_visibility', array($this, 'ajax_save'));
     }
 
-    /**
-     * Administrator gets the cap explicitly (WP does not grant custom
-     * caps to admin automatically). Azure AD User gets it via role sync.
-     */
+    /** WordPress does not grant custom caps to administrators automatically. */
     public static function ensure_capabilities() {
         if (!function_exists('get_role')) {
             return;
         }
-        foreach (array('administrator', 'azuread') as $slug) {
-            $role = get_role($slug);
-            if ($role && !$role->has_cap(self::CAP)) {
-                $role->add_cap(self::CAP);
-            }
+        $role = get_role('administrator');
+        if ($role && !$role->has_cap(self::CAP)) {
+            $role->add_cap(self::CAP);
         }
     }
 
@@ -68,13 +64,14 @@ class Azure_Admin_Menu_Customizer {
             'azure-plugin',
             'azure-plugin' . self::ID_SEP . 'azure-plugin-system',
             'azure-plugin' . self::ID_SEP . 'azure-plugin-system-menu',
+            'azure-plugin' . self::ID_SEP . 'azure-plugin-access',
         );
     }
 
     /**
      * @param array $menu    WordPress $menu
      * @param array $submenu WordPress $submenu
-     * @return array<int,array{id:string,label:string,children:array}>
+     * @return array<int,array{id:string,label:string,capability:string,children:array}>
      */
     public static function catalog_from_globals($menu, $submenu) {
         $tree = array();
@@ -97,6 +94,7 @@ class Azure_Admin_Menu_Customizer {
             $node = array(
                 'id' => $slug,
                 'label' => $label,
+                'capability' => (string) ($item[1] ?? ''),
                 'children' => array(),
             );
             if (is_array($submenu) && !empty($submenu[$slug]) && is_array($submenu[$slug])) {
@@ -109,11 +107,15 @@ class Azure_Admin_Menu_Customizer {
                         continue;
                     }
                     $child_slug = self::normalize_slug((string) $sub[2]);
+                    if (strpos($child_slug, 'azure-menu-heading-') === 0) {
+                        continue; // Section labels are not navigable menu items.
+                    }
                     $node['children'][] = array(
                         'id' => $slug . self::ID_SEP . $child_slug,
                         'parent' => $slug,
                         'slug' => $child_slug,
                         'label' => $sub_label,
+                        'capability' => (string) ($sub[1] ?? ''),
                     );
                 }
             }
@@ -155,63 +157,122 @@ class Azure_Admin_Menu_Customizer {
      * @return string[]
      */
     public static function catalog_ids($catalog) {
-        $ids = array();
+        return array_keys(self::catalog_capabilities($catalog));
+    }
+
+    private static function catalog_capabilities($catalog) {
+        $caps = array();
         foreach ((array) $catalog as $node) {
             if (!empty($node['id'])) {
-                $ids[] = $node['id'];
+                $caps[$node['id']] = $node['capability'] ?? '';
             }
-            if (!empty($node['children']) && is_array($node['children'])) {
-                foreach ($node['children'] as $child) {
-                    if (!empty($child['id'])) {
-                        $ids[] = $child['id'];
+            foreach ($node['children'] ?? array() as $child) {
+                if (!empty($child['id'])) {
+                    $caps[$child['id']] = $child['capability'] ?? '';
+                }
+            }
+        }
+        return $caps;
+    }
+
+    /**
+     * admin_menu does not run on admin-ajax.php. Remember the registered
+     * capabilities so save can recheck the role, even if grants changed.
+     */
+    public static function remember_catalog_ids($catalog) {
+        $caps = self::catalog_capabilities($catalog);
+        update_option(self::CATALOG_OPTION, array('capabilities' => $caps), false);
+        return $caps;
+    }
+
+    private static function is_pta_cap($cap) {
+        return $cap === self::CAP || strpos($cap, 'pta_') === 0;
+    }
+
+    private static function role_can($role, $cap) {
+        if (self::is_pta_cap($cap) && class_exists('Azure_PTA_Access')) {
+            return Azure_PTA_Access::role_can($role, $cap);
+        }
+        $wp_role = get_role($role);
+        if (!$wp_role) {
+            return false;
+        }
+        // Resolve native meta caps (e.g. customize) without the editor's grants.
+        $required = function_exists('map_meta_cap') ? map_meta_cap($cap, 0) : array($cap);
+        foreach ($required as $primitive) {
+            if ($primitive === 'do_not_allow' || !$wp_role->has_cap($primitive)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** WP can retain a parent as a container for an accessible submenu. */
+    public static function eligible_ids_for_role($role, array $caps) {
+        $grants = array();
+        $ids = array();
+        foreach ($caps as $id => $cap) {
+            if ($cap === '') {
+                continue;
+            }
+            if (!isset($grants[$cap])) {
+                $grants[$cap] = self::role_can($role, $cap);
+            }
+            if ($grants[$cap]) {
+                $parent = explode(self::ID_SEP, $id, 2)[0];
+                $ids[$parent] = true;
+                $ids[$id] = true;
+            }
+        }
+        return array_keys($ids);
+    }
+
+    /**
+     * Only sources granting a link can vote to show it. No preference
+     * source (e.g. an individual WP grant) leaves WordPress's default intact.
+     * Without a catalog, callers must supply already-eligible roles.
+     */
+    public static function hidden_for_roles(array $user_roles, array $stored, $can_manage_options, $catalog = null, $user_id = null) {
+        $catalog = $catalog ?? self::$catalog;
+        $caps = self::catalog_capabilities($catalog);
+        // Leave inaccessible entries to WP's own pruning and no-privilege bookkeeping.
+        $effective = array_filter($caps, function ($cap) {
+            return $cap !== '' && current_user_can($cap);
+        });
+        $visible = array();
+        if ($catalog === null) {
+            $ids = array();
+            foreach ($user_roles as $role) {
+                $ids = array_merge($ids, (array) ($stored[$role]['hidden'] ?? array()));
+            }
+        }
+        foreach ($user_roles as $role) {
+            $hidden = array_fill_keys((array) ($stored[$role]['hidden'] ?? array()), true);
+            if ($catalog !== null) {
+                $ids = self::eligible_ids_for_role($role, $effective);
+            }
+            foreach ($ids as $id) {
+                $parent = explode(self::ID_SEP, $id, 2)[0];
+                $visible[$id] = !empty($visible[$id]) || (!isset($hidden[$parent]) && !isset($hidden[$id]));
+            }
+        }
+        if ($user_id && class_exists('Azure_PTA_Access')) {
+            foreach ($effective as $id => $cap) {
+                if (!self::is_pta_cap($cap)) {
+                    continue;
+                }
+                $parts = explode(self::ID_SEP, $id, 2);
+                $vote = Azure_PTA_Access::menu_visibility($user_id, $cap, $parts[1] ?? $parts[0]);
+                if ($vote !== null) {
+                    $visible[$id] = !empty($visible[$id]) || $vote;
+                    // A PTA grant for a child also needs its sidebar container.
+                    if ($vote && isset($parts[1])) {
+                        $visible[$parts[0]] = true;
                     }
                 }
             }
         }
-        return $ids;
-    }
-
-    /**
-     * admin_menu does not run on admin-ajax.php, so the save handler has
-     * no catalog of its own. It validates against the IDs the editor
-     * last rendered instead.
-     *
-     * @param array $catalog
-     * @return string[]
-     */
-    public static function remember_catalog_ids($catalog) {
-        $ids = self::catalog_ids($catalog);
-        update_option(self::CATALOG_OPTION, $ids, false);
-        return $ids;
-    }
-
-    /**
-     * Hide an item only when every role the user holds has it unchecked.
-     * Empty hidden list = all items visible (default).
-     *
-     * @param string[]             $user_roles
-     * @param array<string,array>  $stored     option payload role => ['hidden' => ids]
-     * @param bool                 $can_manage_options
-     * @return string[]
-     */
-    public static function hidden_for_roles(array $user_roles, array $stored, $can_manage_options) {
-        $user_roles = array_values(array_filter(array_map('strval', $user_roles)));
-        if ($user_roles === array()) {
-            return array();
-        }
-        $lists = array();
-        foreach ($user_roles as $role) {
-            $hidden = array();
-            if (isset($stored[$role]['hidden']) && is_array($stored[$role]['hidden'])) {
-                $hidden = array_values(array_map('strval', $stored[$role]['hidden']));
-            }
-            $lists[] = $hidden;
-        }
-        if (count($lists) === 1) {
-            $hidden = $lists[0];
-        } else {
-            $hidden = array_values(array_intersect(...$lists));
-        }
+        $hidden = array_keys($visible, false, true);
         if ($can_manage_options) {
             $hidden = array_values(array_diff($hidden, self::locked_ids()));
         }
@@ -253,17 +314,15 @@ class Azure_Admin_Menu_Customizer {
             return;
         }
         $user = wp_get_current_user();
-        if (!$user || empty($user->roles)) {
+        if (!$user || empty($user->ID) || !is_array(self::$catalog)) {
             return;
-        }
-        $stored = get_option(self::OPTION, array());
-        if (!is_array($stored)) {
-            $stored = array();
         }
         $hidden = self::hidden_for_roles(
             (array) $user->roles,
-            $stored,
-            current_user_can('manage_options')
+            self::stored(),
+            current_user_can('manage_options'),
+            self::$catalog,
+            $user->ID
         );
         foreach ($hidden as $id) {
             $pos = strpos($id, self::ID_SEP);
@@ -315,6 +374,18 @@ class Azure_Admin_Menu_Customizer {
         return $choices;
     }
 
+    /** Accept legacy form arrays as well as the editor's JSON lists. */
+    private static function posted_ids($field) {
+        $ids = wp_unslash($_POST[$field] ?? array());
+        if (is_string($ids)) {
+            $ids = json_decode($ids, true);
+        }
+        if (!is_array($ids) || array_filter($ids, 'is_string') !== $ids) {
+            wp_send_json_error('Invalid menu selection.');
+        }
+        return $ids;
+    }
+
     public function ajax_save() {
         check_ajax_referer('azure_plugin_nonce', 'nonce');
         if (!current_user_can('manage_options')) {
@@ -325,17 +396,31 @@ class Azure_Admin_Menu_Customizer {
         if ($role === '' || !isset($roles[$role])) {
             wp_send_json_error('Unknown role');
         }
-        $raw = isset($_POST['hidden']) ? wp_unslash($_POST['hidden']) : array();
-        if (is_string($raw)) {
-            $decoded = json_decode($raw, true);
-            $raw = is_array($decoded) ? $decoded : array();
+        $catalog = get_option(self::CATALOG_OPTION, array());
+        if (!isset($catalog['capabilities']) || !is_array($catalog['capabilities'])) {
+            wp_send_json_error('Reload the menu editor before saving.');
         }
-        if (!is_array($raw)) {
-            $raw = array();
+        $valid_ids = self::eligible_ids_for_role($role, $catalog['capabilities']);
+        // A disabled child, a filtered row or a plugin missing on this
+        // request must not lose a previously saved preference.
+        if (isset($_POST['editable'])) {
+            $valid_ids = array_intersect($valid_ids, self::posted_ids('editable'));
         }
-        $valid_ids = get_option(self::CATALOG_OPTION, array());
-        $hidden = self::sanitize_hidden($raw, is_array($valid_ids) ? $valid_ids : array(), $role);
         $stored = self::stored();
+        $previous = (array) ($stored[$role]['hidden'] ?? array());
+        $hidden = self::sanitize_hidden(self::posted_ids('hidden'), $valid_ids, $role);
+        if (!isset($_POST['editable'])) {
+            // Older clients omit every child of an unchecked parent.
+            $valid_ids = array_filter($valid_ids, function ($id) use ($hidden) {
+                $parts = explode(self::ID_SEP, $id, 2);
+                return !isset($parts[1]) || !in_array($parts[0], $hidden, true);
+            });
+        }
+        $retained = array_diff($previous, $valid_ids);
+        if ($role === 'administrator') {
+            $retained = array_diff($retained, self::locked_ids());
+        }
+        $hidden = array_values(array_unique(array_merge($hidden, $retained)));
         $stored[$role] = array('hidden' => $hidden);
         update_option(self::OPTION, $stored, false);
         wp_send_json_success(array(

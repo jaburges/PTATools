@@ -26,6 +26,9 @@ if (!function_exists('sanitize_key')) {
 if (!function_exists('wp_unslash')) {
     function wp_unslash($value) { return $value; }
 }
+if (!function_exists('current_user_can')) {
+    function current_user_can($cap) { return in_array($cap, array('manage_options', 'manage_woocommerce'), true); }
+}
 function wp_enqueue_style($handle) { $GLOBALS['tab_assets'][] = $handle; }
 function wp_enqueue_script($handle) { $GLOBALS['tab_assets'][] = $handle; }
 function wp_localize_script($handle, $name, $data) { return true; }
@@ -90,6 +93,7 @@ $assets = assets_for(array('page' => 'azure-plugin-system-rules'));
 $t->check(in_array('azure-order-rules-admin', $assets, true), 'System Rules menu entry: rules editor loads');
 $assets = assets_for(array('page' => 'azure-plugin-system-menu'));
 $t->check(in_array('azure-admin-menu-editor', $assets, true), 'System Admin Menu entry: menu editor loads');
+$t->check(in_array('azure-admin-tabs', $assets, true), 'System Admin Menu entry: role filtering styles load');
 $assets = assets_for(array('page' => 'azure-plugin-system-config'));
 $t->check(in_array('azure-calendar-frontend', $assets, true), 'System Config entry: its styles load');
 

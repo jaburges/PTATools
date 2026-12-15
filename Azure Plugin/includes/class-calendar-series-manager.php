@@ -558,13 +558,13 @@ class Azure_Calendar_Series_Manager {
         $manager = new Azure_Calendar_Mapping_Manager();
         $mapping = $manager->get_mapping_by_id((int) $mapping_id);
         if (!$mapping) {
-            return new WP_Error('no_mapping', 'Pick the calendar to write the series to. Add it under Calendar → Sync first if it is not listed.');
+            return new WP_Error('no_mapping', 'Pick the calendar to write the series to. An administrator can add it under Calendar → Settings → Sync & mappings if it is not listed.');
         }
         $mailbox = class_exists('Azure_Calendar_Connections')
             ? Azure_Calendar_Connections::mailbox_for_mapping($mapping)
             : (string) ($mapping->mailbox_email ?? '');
         if ($mailbox === '') {
-            return new WP_Error('no_mapping', 'That calendar mapping has no mailbox. Set the shared mailbox on the Config tab.');
+            return new WP_Error('no_mapping', 'That calendar mapping has no mailbox. An administrator can set the shared mailbox under Calendar → Settings.');
         }
         return array('mapping' => $mapping, 'mailbox' => $mailbox, 'calendar_id' => (string) $mapping->outlook_calendar_id);
     }
@@ -1605,7 +1605,7 @@ class Azure_Calendar_Series_Manager {
      *                     all-day / multi-day on that date; no Graph calls
      *   federal_holidays  US federal holidays
      *   district          all-day events from the district ICS feed set on
-     *                     Calendar → Sync (cached; a failing feed is a warning)
+     *                     Calendar → Settings → Sync & mappings (cached; a failing feed is a warning)
      *
      * @param array    $s       Sanitized series fields.
      * @param string[] $dates   Occurrence dates (Y-m-d).

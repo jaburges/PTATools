@@ -5,6 +5,11 @@ if (!defined('ABSPATH')) {
 
 $rsvp_loaded = class_exists('Azure_Event_Rsvp');
 $event_id = isset($_GET['event_id']) ? absint($_GET['event_id']) : 0;
+$rsvp_admin = current_user_can('manage_options');
+if (!$rsvp_admin && (!$rsvp_loaded || !current_user_can(Azure_Event_Rsvp::manage_cap())
+    || ($event_id && !Azure_Event_Rsvp::can_view_event($event_id)))) {
+    wp_die(esc_html__('You cannot view these RSVPs.', 'azure-plugin'), 403);
+}
 $event = ($rsvp_loaded && $event_id) ? get_post($event_id) : null;
 if ($event && $event->post_type !== Azure_Event_Rsvp::POST_TYPE) {
     $event = null;
@@ -15,7 +20,7 @@ $list_url = admin_url('admin.php?page=azure-plugin-rsvp');
     <h1><span class="dashicons dashicons-tickets-alt"></span> <?php esc_html_e('RSVP', 'azure-plugin'); ?></h1>
 
 <?php
-if (class_exists('Azure_Home_Screen')) {
+if ($rsvp_admin && class_exists('Azure_Home_Screen')) {
     Azure_Home_Screen::render_module_switch('rsvp', __('Let signed-in families RSVP to events. RSVPs go into each person\'s private calendar feed.', 'azure-plugin'), __('RSVP', 'azure-plugin'));
 }
 
@@ -62,8 +67,12 @@ if ($event) :
         <?php endif; ?>
     </p>
     <p>
-        <a class="button button-primary" href="<?php echo esc_url(Azure_Event_Rsvp::export_url($event->ID)); ?>"><?php esc_html_e('Export CSV', 'azure-plugin'); ?></a>
-        <a class="button" href="<?php echo esc_url(get_edit_post_link($event->ID)); ?>"><?php esc_html_e('Edit event', 'azure-plugin'); ?></a>
+        <?php if (Azure_Event_Rsvp::can_export_event($event->ID)) : ?>
+            <a class="button button-primary" href="<?php echo esc_url(Azure_Event_Rsvp::export_url($event->ID)); ?>"><?php esc_html_e('Export CSV', 'azure-plugin'); ?></a>
+        <?php endif; ?>
+        <?php if (current_user_can('edit_post', $event->ID)) : ?>
+            <a class="button" href="<?php echo esc_url(get_edit_post_link($event->ID)); ?>"><?php esc_html_e('Edit event', 'azure-plugin'); ?></a>
+        <?php endif; ?>
     </p>
     <table class="widefat striped">
         <thead>
@@ -91,7 +100,9 @@ if ($event) :
 <?php else :
     $events = Azure_Event_Rsvp::rsvp_events();
     ?>
-    <p><?php esc_html_e('To take RSVPs, open an event and tick "Enable RSVP" in its RSVP box. Confirmation and cancellation emails can be edited under Emails → Messages.', 'azure-plugin'); ?></p>
+    <?php if ($rsvp_admin) : ?>
+        <p><?php esc_html_e('To take RSVPs, open an event and tick "Enable RSVP" in its RSVP box. Confirmation and cancellation emails can be edited under Emails → Messages.', 'azure-plugin'); ?></p>
+    <?php endif; ?>
     <?php echo Azure_Event_Rsvp::render_cards(Azure_Event_Rsvp::dashboard_cards($events)); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in render_cards() ?>
     <h2><?php esc_html_e('All RSVP events', 'azure-plugin'); ?></h2>
     <table class="widefat striped">

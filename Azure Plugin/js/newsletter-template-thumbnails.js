@@ -147,6 +147,7 @@
             'pointer-events:none'
         ].join(';');
         iframe.setAttribute('aria-hidden', 'true');
+        iframe.setAttribute('sandbox', 'allow-same-origin');
         iframe.setAttribute('tabindex', '-1');
         document.body.appendChild(iframe);
 

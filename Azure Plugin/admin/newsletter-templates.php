@@ -116,9 +116,11 @@ wp_localize_script('azure-newsletter-template-thumbnails', 'azureNewsletterThumb
                 );
                 ?>
             <?php endif; ?>
+            <?php if ($admin): ?>
             <button type="button" id="regenerate-all-thumbnails" class="button button-small" style="margin-left:10px;">
                 <?php _e('Regenerate all previews', 'azure-plugin'); ?>
             </button>
+            <?php endif; ?>
         </p>
     </div>
 
@@ -162,10 +164,12 @@ wp_localize_script('azure-newsletter-template-thumbnails', 'azureNewsletterThumb
                     <h4><?php echo esc_html($template->name); ?></h4>
                     <p><?php echo esc_html($template->description); ?></p>
                     <div class="template-actions">
+                        <?php if ($can_draft): ?>
                         <a href="<?php echo admin_url('admin.php?page=azure-plugin-newsletter&action=new&template=' . $template->id); ?>"
                            class="button button-primary button-small">
                             <?php _e('Use Template', 'azure-plugin'); ?>
                         </a>
+                        <?php endif; ?>
                         <?php if ($has_html): ?>
                         <button type="button" class="button button-small preview-template"
                                 data-template-id="<?php echo esc_attr($template->id); ?>"
@@ -217,7 +221,7 @@ wp_localize_script('azure-newsletter-template-thumbnails', 'azureNewsletterThumb
             <button type="button" class="template-modal-close">&times;</button>
         </div>
         <div class="template-modal-body">
-            <iframe id="template-preview-iframe" style="width: 100%; height: 100%; border: none;"></iframe>
+            <iframe id="template-preview-iframe" sandbox="allow-same-origin" style="width: 100%; height: 100%; border: none;"></iframe>
         </div>
     </div>
 </div>

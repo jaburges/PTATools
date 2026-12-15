@@ -7,10 +7,18 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-// Get current settings
-$settings = Azure_Settings::get_all_settings();
-$classes_enabled = !empty($settings['enable_classes']);
-$use_common_credentials = !empty($settings['use_common_credentials']);
+require_once __DIR__ . '/../includes/class-selling-access.php';
+if (!Azure_Selling_Access::tab_capability('classes')) {
+    wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+}
+if (current_user_can('manage_options') && class_exists('Azure_Home_Screen')) {
+    Azure_Home_Screen::render_module_switch('classes', __('Class products and sign-up.', 'azure-plugin'));
+}
+if (!class_exists('Azure_Classes_Module') || !function_exists('wc_get_products')) {
+    echo '<p>' . esc_html__('Classes require WooCommerce and the Classes module.', 'azure-plugin') . '</p>';
+    return;
+}
+$shop_access = Azure_Selling_Access::can_manage_shop();
 
 // Get class products
 $class_products = wc_get_products(array(
@@ -18,25 +26,33 @@ $class_products = wc_get_products(array(
     'status' => array('publish', 'draft', 'pending'),
     'limit'  => -1
 ));
+$class_products = array_filter($class_products, array('Azure_Classes_Module', 'can_view_class'));
+$selected_class = null;
+if (isset($_GET['class_id'])) {
+    $class_id = (int) $_GET['class_id'];
+    foreach ($class_products as $product) {
+        if ((int) $product->get_id() === $class_id && Azure_Classes_Module::can_view_commitments($product)) {
+            $selected_class = $product;
+            break;
+        }
+    }
+    if (!$selected_class) {
+        wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
+    }
+}
 
 // Count stats
 $total_classes = count($class_products);
 $published_classes = 0;
 $draft_classes = 0;
-$total_commitments = 0;
+list($commitment_counts, $enrollments) = Azure_Classes_Module::enrollment_summary($class_products, $selected_class);
+$total_commitments = array_sum($commitment_counts);
 
 foreach ($class_products as $product) {
     if ($product->get_status() === 'publish') {
         $published_classes++;
     } else {
         $draft_classes++;
-    }
-    
-    // Count commitments for variable pricing classes
-    $variable_pricing = get_post_meta($product->get_id(), '_class_variable_pricing', true);
-    if ($variable_pricing === 'yes' && class_exists('Azure_Classes_Commitment')) {
-        $commitment = new Azure_Classes_Commitment();
-        $total_commitments += $commitment->get_commitment_count($product->get_id());
     }
 }
 ?>
@@ -51,23 +67,34 @@ foreach ($class_products as $product) {
 <div class="azure-classes-page">
 <?php endif; ?>
     
-    <?php
-    if (class_exists('Azure_Home_Screen')) {
-        Azure_Home_Screen::render_module_switch('classes', __('Class products and sign-up.', 'azure-plugin'));
-    }
+    <?php if ($selected_class):
+        $labels = array(
+            'quantity' => __('Quantity', 'azure-plugin'),
+            'customer' => __('Contact', 'azure-plugin'),
+            'email'    => __('Email', 'azure-plugin'),
+            'order_id' => __('Order', 'azure-plugin'),
+            'status'   => __('Order status', 'azure-plugin'),
+            'amount'   => __('Class line total', 'azure-plugin'),
+        );
     ?>
-    
-    <?php if (!class_exists('WooCommerce')) : ?>
-    <div class="notice notice-error">
-        <p><strong><?php _e('WooCommerce Required:', 'azure-plugin'); ?></strong> 
-        <?php _e('The Classes module requires WooCommerce to be installed and activated.', 'azure-plugin'); ?></p>
-    </div>
-    <?php endif; ?>
-    
-    <?php if (!class_exists('Tribe__Events__Main')) : ?>
-    <div class="notice notice-error">
-        <p><strong><?php _e('The Events Calendar Required:', 'azure-plugin'); ?></strong> 
-        <?php _e('The Classes module requires The Events Calendar to be installed and activated.', 'azure-plugin'); ?></p>
+    <div class="dashboard-card">
+        <h2><?php echo esc_html($selected_class->get_name()); ?></h2>
+        <?php if (!$enrollments): ?>
+            <p><?php esc_html_e('No enrollments found.', 'azure-plugin'); ?></p>
+        <?php else: ?>
+        <table class="widefat striped">
+            <thead><tr>
+                <?php foreach (array_keys($enrollments[0]) as $field): ?>
+                    <th><?php echo esc_html($labels[$field]); ?></th>
+                <?php endforeach; ?>
+            </tr></thead>
+            <tbody>
+            <?php foreach ($enrollments as $row): ?>
+                <tr><?php foreach ($row as $value): ?><td><?php echo esc_html($value); ?></td><?php endforeach; ?></tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+        <?php endif; ?>
     </div>
     <?php endif; ?>
     
@@ -95,6 +122,7 @@ foreach ($class_products as $product) {
             </div>
         </div>
         
+        <?php if ($shop_access): ?>
         <!-- Quick Actions -->
         <div class="dashboard-card actions-card">
             <h2><?php _e('Quick Actions', 'azure-plugin'); ?></h2>
@@ -117,14 +145,15 @@ foreach ($class_products as $product) {
                 </a>
             </div>
         </div>
+        <?php endif; ?>
     </div>
-    
+
     <!-- Recent Classes -->
     <div class="dashboard-card">
-        <h2><?php _e('Recent Classes', 'azure-plugin'); ?></h2>
+        <h2><?php _e('Classes', 'azure-plugin'); ?></h2>
         
         <?php if (empty($class_products)) : ?>
-        <p class="no-items"><?php _e('No classes created yet.', 'azure-plugin'); ?></p>
+        <p class="no-items"><?php _e('No classes available to you.', 'azure-plugin'); ?></p>
         <?php else : ?>
         <table class="wp-list-table widefat fixed striped">
             <thead>
@@ -140,27 +169,18 @@ foreach ($class_products as $product) {
             </thead>
             <tbody>
                 <?php 
-                $recent_products = array_slice($class_products, 0, 10);
-                foreach ($recent_products as $product) : 
+                foreach ($class_products as $product) :
                     $product_id = $product->get_id();
                     $variable_pricing = get_post_meta($product_id, '_class_variable_pricing', true);
                     $finalized = get_post_meta($product_id, '_class_finalized', true);
                     $start_date = get_post_meta($product_id, '_class_start_date', true);
                     $occurrences = get_post_meta($product_id, '_class_occurrences', true);
                     
-                    $commitment_count = 0;
-                    if ($variable_pricing === 'yes' && class_exists('Azure_Classes_Commitment')) {
-                        $commitment = new Azure_Classes_Commitment();
-                        $commitment_count = $commitment->get_commitment_count($product_id);
-                    }
+                    $commitment_count = $commitment_counts[$product_id] ?? 0;
                 ?>
                 <tr>
                     <td>
-                        <strong>
-                            <a href="<?php echo get_edit_post_link($product_id); ?>">
-                                <?php echo esc_html($product->get_name()); ?>
-                            </a>
-                        </strong>
+                        <strong><?php echo esc_html($product->get_name()); ?></strong>
                     </td>
                     <td>
                         <span class="status-badge status-<?php echo esc_attr($product->get_status()); ?>">
@@ -199,9 +219,16 @@ foreach ($class_products as $product) {
                         <?php echo $occurrences ?: '-'; ?>
                     </td>
                     <td>
-                        <a href="<?php echo get_edit_post_link($product_id); ?>" class="button button-small">
+                        <?php if (Azure_Classes_Module::can_view_commitments($product)): ?>
+                        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling-classes&class_id=' . (int) $product_id)); ?>" class="button button-small">
+                            <?php esc_html_e('Enrollments', 'azure-plugin'); ?>
+                        </a>
+                        <?php endif; ?>
+                        <?php if ($shop_access && current_user_can('edit_post', $product_id)): ?>
+                        <a href="<?php echo esc_url(get_edit_post_link($product_id)); ?>" class="button button-small">
                             <?php _e('Edit', 'azure-plugin'); ?>
                         </a>
+                        <?php endif; ?>
                         <a href="<?php echo get_permalink($product_id); ?>" class="button button-small" target="_blank">
                             <?php _e('View', 'azure-plugin'); ?>
                         </a>
@@ -213,6 +240,7 @@ foreach ($class_products as $product) {
         <?php endif; ?>
     </div>
     
+    <?php if ($shop_access): ?>
     <!-- Shortcodes Reference -->
     <div class="dashboard-card">
         <h2><?php _e('Available Shortcodes', 'azure-plugin'); ?></h2>
@@ -278,8 +306,10 @@ foreach ($class_products as $product) {
             </div>
         </div>
     </div>
+    <?php endif; ?>
 </div>
 
+<?php if (current_user_can('manage_options')): ?>
 <script>
 jQuery(document).ready(function($) {
     // Module toggle
@@ -318,6 +348,7 @@ jQuery(document).ready(function($) {
     });
 });
 </script>
+<?php endif; ?>
 
 <style>
 .azure-classes-page .azure-module-header {

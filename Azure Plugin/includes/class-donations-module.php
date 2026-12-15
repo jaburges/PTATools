@@ -42,6 +42,14 @@ class Azure_Donations_Module {
         return current_user_can('manage_options');
     }
 
+    public static function can_save_campaign() {
+        return self::current_user_can_manage() || current_user_can('pta_donations_campaign');
+    }
+
+    public static function can_reconcile() {
+        return self::current_user_can_manage() || current_user_can('pta_donations_reconcile');
+    }
+
     private function __construct() {
         // Only run table existence + admin hook registration when this request
         // could plausibly need them. On a front-end cart/checkout pageload we
@@ -2080,8 +2088,8 @@ class Azure_Donations_Module {
 
     public function ajax_save_campaign() {
         check_ajax_referer('azure_plugin_nonce', 'nonce');
-        if (!self::current_user_can_manage()) {
-            wp_send_json_error('Unauthorized');
+        if (!self::can_save_campaign()) {
+            wp_send_json_error('Unauthorized', 403);
             return;
         }
 
@@ -2095,8 +2103,8 @@ class Azure_Donations_Module {
         $id          = intval($_POST['id'] ?? 0);
         $name        = sanitize_text_field($_POST['name'] ?? '');
         $description = sanitize_textarea_field($_POST['description'] ?? '');
-        $goal_amount = floatval($_POST['goal_amount'] ?? 0);
-        $is_active   = intval($_POST['is_active'] ?? 1);
+        $goal_amount = max(0, floatval($_POST['goal_amount'] ?? 0));
+        $is_active   = intval($_POST['is_active'] ?? 1) ? 1 : 0;
 
         if (empty($name)) {
             wp_send_json_error('Campaign name is required');
@@ -2114,7 +2122,7 @@ class Azure_Donations_Module {
         if ($id > 0) {
             $result = $wpdb->update($table, $data, array('id' => $id));
             if ($result === false) {
-                wp_send_json_error('DB update failed: ' . $wpdb->last_error);
+                wp_send_json_error('Campaign update failed.');
                 return;
             }
         } else {
@@ -2122,7 +2130,7 @@ class Azure_Donations_Module {
             $data['created_at'] = current_time('mysql');
             $result = $wpdb->insert($table, $data);
             if ($result === false) {
-                wp_send_json_error('DB insert failed: ' . $wpdb->last_error);
+                wp_send_json_error('Campaign creation failed.');
                 return;
             }
             $id = $wpdb->insert_id;
@@ -2152,8 +2160,8 @@ class Azure_Donations_Module {
 
     public function ajax_get_records() {
         check_ajax_referer('azure_plugin_nonce', 'nonce');
-        if (!self::current_user_can_manage()) {
-            wp_send_json_error('Unauthorized');
+        if (!self::can_reconcile()) {
+            wp_send_json_error('Unauthorized', 403);
             return;
         }
 
@@ -2168,8 +2176,11 @@ class Azure_Donations_Module {
         $campaign_id = intval($_POST['campaign_id'] ?? 0);
         $where = $campaign_id ? $wpdb->prepare("WHERE r.campaign_id = %d", $campaign_id) : '';
 
+        // Task-only reconciliation needs order references and amounts, not donor identities.
+        $fields = self::current_user_can_manage() ? 'r.*'
+            : 'r.created_at, r.order_id, r.amount, r.product_name, r.donation_type, r.donor_role';
         $records = $wpdb->get_results(
-            "SELECT r.*, c.name as campaign_name
+            "SELECT {$fields}, c.name as campaign_name
              FROM {$records_table} r
              LEFT JOIN {$campaigns_table} c ON r.campaign_id = c.id
              {$where}

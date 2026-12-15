@@ -2,7 +2,7 @@
 /**
  * School district calendar feed (ICS) for suggesting series exclusions.
  *
- * An administrator sets the district calendar's ICS URL on Calendar → Sync.
+ * An administrator sets the district calendar's ICS URL under Calendar → Settings → Sync & mappings.
  * It is blank by default and nothing district-specific is built in: every
  * site points at its own district. The feed is fetched server-side with
  * wp_safe_remote_get (no private or loopback hosts), with a short timeout and
@@ -90,7 +90,7 @@ class Azure_Calendar_District_Feed {
     public static function events() {
         $url = self::url();
         if ($url === '') {
-            return array('status' => 'not_configured', 'message' => 'No district calendar URL is set (Calendar → Sync).', 'events' => array(), 'skipped_repeating' => 0);
+            return array('status' => 'not_configured', 'message' => 'No district calendar URL is set (Calendar → Settings → Sync & mappings).', 'events' => array(), 'skipped_repeating' => 0);
         }
         $key = self::cache_key($url);
         $cached = get_transient($key);

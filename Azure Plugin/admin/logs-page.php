@@ -91,15 +91,15 @@ if ($activity_table) {
                     One-Time Pull from Azure AD
                 </button>
                 
-                <button type="button" class="button reimport-default-tables" style="background-color: #d63638; border-color: #d63638; color: white;">
+                <button type="button" class="button reimport-default-tables">
                     <span class="dashicons dashicons-database-import"></span>
                     Reimport Default Tables
                 </button>
             </div>
             
             <p class="description" style="margin-top: 15px; color: #666;">
-                <strong>One-Time Pull from Azure AD:</strong> Imports job titles from Azure AD and maps them to PTA roles for all existing users.<br>
-                <strong>Reimport Default Tables:</strong> Recreates PTA database tables and imports default roles/departments. <span style="color: #d63638;">Warning: This will delete existing data!</span>
+                <strong>One-Time Pull from Azure AD:</strong> Imports job titles for review in PTA Roles → Manage People. Assignments require manual approval.<br>
+                <strong>Reimport Default Tables:</strong> Adds missing default departments and roles without replacing existing assignments.
             </p>
         </div>
         
@@ -1025,7 +1025,7 @@ jQuery(document).ready(function($) {
         var button = $(this);
         var originalHtml = button.html();
 
-        if (!confirm('⚠️ Warning: This will attempt to import roles from Azure AD job titles for all existing WordPress users linked to Azure AD.\n\nThis is a ONE-TIME import and will not overwrite existing assignments unless a role is explicitly removed and then re-imported.\n\nAre you sure you want to continue?')) {
+        if (!confirm('Import Azure AD job titles for review in Manage People? No roles will be assigned.')) {
             return;
         }
 
@@ -1061,12 +1061,7 @@ jQuery(document).ready(function($) {
         var button = $(this);
         var originalHtml = button.html();
 
-        if (!confirm('⚠️ DANGER: This will DELETE all existing PTA roles, departments, and assignments, then reimport the default data.\n\nThis action CANNOT be undone!\n\nAre you absolutely sure you want to continue?')) {
-            return;
-        }
-
-        // Double confirmation for destructive action
-        if (!confirm('🚨 FINAL WARNING: All PTA data will be permanently deleted!\n\nType "DELETE" mentally and click OK to proceed.')) {
+        if (!confirm('Import missing default departments and roles from CSV? Existing assignments will be preserved.')) {
             return;
         }
 

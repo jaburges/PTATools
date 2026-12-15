@@ -11,6 +11,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/class-selling-access.php';
+
 class Azure_Orders_Reports_Module {
 
     private static $instance = null;
@@ -76,7 +78,7 @@ class Azure_Orders_Reports_Module {
      * runs for users who can actually use the widget.
      */
     public function register_dashboard_widget() {
-        if (!current_user_can('manage_woocommerce')) {
+        if (!self::can_report_orders()) {
             return;
         }
         wp_add_dashboard_widget(
@@ -96,8 +98,11 @@ class Azure_Orders_Reports_Module {
      * click, not on render.
      */
     public function render_dashboard_widget() {
+        if (!self::can_report_orders()) {
+            return;
+        }
         $reports   = Azure_Orders_Reports_Storage::list_all();
-        $admin_url = admin_url('admin.php?page=azure-plugin-selling&tab=reports');
+        $admin_url = admin_url('admin.php?page=azure-plugin-selling-reports');
         ?>
         <style>
             #azure_orders_reports_widget .azure-or-w-list { max-height: 240px; overflow-y: auto; margin: 0 -12px; }
@@ -156,7 +161,7 @@ class Azure_Orders_Reports_Module {
                 <?php endforeach; ?>
             </div>
             <div class="azure-or-w-footer">
-                <a href="<?php echo esc_url($admin_url . '&subtab=saved'); ?>"><?php esc_html_e('Manage reports', 'azure-plugin'); ?> →</a>
+                <a href="<?php echo esc_url($admin_url . '&subtab=saved'); ?>"><?php esc_html_e('Saved reports', 'azure-plugin'); ?> →</a>
             </div>
         <?php endif; ?>
         <?php
@@ -182,7 +187,7 @@ class Azure_Orders_Reports_Module {
             return;
         }
         list($page, $tab) = Azure_Admin::current_tabbed_page();
-        if ($page !== 'azure-plugin-selling' || $tab !== 'reports') {
+        if ($page !== 'azure-plugin-selling' || $tab !== 'reports' || !self::allowed_views()) {
             return;
         }
 
@@ -197,6 +202,15 @@ class Azure_Orders_Reports_Module {
         $css_v    = file_exists($css_path) ? $base_v . '.' . filemtime($css_path) : $base_v;
         $js_v     = file_exists($js_path)  ? $base_v . '.' . filemtime($js_path)  : $base_v;
 
+        wp_enqueue_style(
+            'azure-orders-reports',
+            AZURE_PLUGIN_URL . 'css/orders-reports.css',
+            array(),
+            $css_v
+        );
+        if (!self::can_report_orders() || in_array($_GET['subtab'] ?? '', array('review', 'totals'), true)) {
+            return;
+        }
         wp_enqueue_script('jquery-ui-sortable');
 
         // WooCommerce's standard product-search Select2 widget — the same
@@ -228,12 +242,6 @@ class Azure_Orders_Reports_Module {
         }
         wp_enqueue_script('wc-enhanced-select');
 
-        wp_enqueue_style(
-            'azure-orders-reports',
-            AZURE_PLUGIN_URL . 'css/orders-reports.css',
-            array(),
-            $css_v
-        );
         wp_enqueue_script(
             'azure-orders-reports-builder',
             AZURE_PLUGIN_URL . 'js/orders-reports-builder.js',
@@ -241,29 +249,52 @@ class Azure_Orders_Reports_Module {
             $js_v,
             true
         );
+        $nonces = array(
+            'preview' => wp_create_nonce('azure_or_preview'),
+            'export'  => wp_create_nonce('azure_or_export'),
+        );
+        if (Azure_Selling_Access::can_manage_shop()) {
+            $nonces['save'] = wp_create_nonce('azure_or_save');
+            $nonces['delete'] = wp_create_nonce('azure_or_delete');
+            $nonces['dup'] = wp_create_nonce('azure_or_duplicate');
+        }
         wp_localize_script('azure-orders-reports-builder', 'azureOR', array(
             'ajaxurl'        => admin_url('admin-ajax.php'),
             'adminpost'      => admin_url('admin-post.php'),
-            'nonces'         => array(
-                'preview'  => wp_create_nonce('azure_or_preview'),
-                'save'     => wp_create_nonce('azure_or_save'),
-                'delete'   => wp_create_nonce('azure_or_delete'),
-                'dup'      => wp_create_nonce('azure_or_duplicate'),
-                'export'   => wp_create_nonce('azure_or_export'),
-            ),
+            'nonces'         => $nonces,
         ));
     }
 
     // ── Shared cap check ───────────────────────────────────────────────
 
-    private function require_cap_ajax() {
-        if (!current_user_can('manage_woocommerce')) {
+    public static function can_report_orders() {
+        return Azure_Selling_Access::can_manage_shop() || current_user_can('pta_reports_orders');
+    }
+
+    /** Totals/reconciliation do not authorize arbitrary columns or saved reports. */
+    public static function allowed_views() {
+        $views = array();
+        if (self::can_report_orders()) {
+            $views['new'] = __('New Report', 'azure-plugin');
+            $views['saved'] = __('Saved Reports', 'azure-plugin');
+        }
+        if (Azure_Selling_Access::can_manage_shop() || current_user_can('pta_reports_totals')) {
+            $views['totals'] = __('Fundraising totals', 'azure-plugin');
+        }
+        if (Azure_Selling_Access::can_manage_shop() || current_user_can('pta_order_review')) {
+            $views['review'] = __('Order reconciliation', 'azure-plugin');
+        }
+        return $views;
+    }
+
+    private function require_cap_ajax($write = false) {
+        if ($write ? !Azure_Selling_Access::can_manage_shop() : !self::can_report_orders()) {
             wp_send_json_error(array('message' => __('Insufficient permissions.', 'azure-plugin')), 403);
         }
     }
 
     private function require_cap_die() {
-        if (!current_user_can('manage_woocommerce')) {
+        if (!self::can_report_orders()) {
             wp_die(esc_html__('Insufficient permissions.', 'azure-plugin'), 403);
         }
     }
@@ -311,7 +342,7 @@ class Azure_Orders_Reports_Module {
     }
 
     public function ajax_save() {
-        $this->require_cap_ajax();
+        $this->require_cap_ajax(true);
         check_ajax_referer('azure_or_save', 'nonce');
 
         // Form field is `report_name` (matches the builder UI + the export
@@ -332,7 +363,7 @@ class Azure_Orders_Reports_Module {
     }
 
     public function ajax_delete() {
-        $this->require_cap_ajax();
+        $this->require_cap_ajax(true);
         check_ajax_referer('azure_or_delete', 'nonce');
         $report_id = isset($_POST['report_id']) ? absint($_POST['report_id']) : 0;
         $ok = Azure_Orders_Reports_Storage::delete($report_id);
@@ -343,7 +374,7 @@ class Azure_Orders_Reports_Module {
     }
 
     public function ajax_duplicate() {
-        $this->require_cap_ajax();
+        $this->require_cap_ajax(true);
         check_ajax_referer('azure_or_duplicate', 'nonce');
         $report_id = isset($_POST['report_id']) ? absint($_POST['report_id']) : 0;
         $result = Azure_Orders_Reports_Storage::duplicate($report_id);
@@ -408,7 +439,7 @@ class Azure_Orders_Reports_Module {
 
         global $wpdb;
         $like        = '%' . $wpdb->esc_like($term) . '%';
-        $statuses    = array('publish', 'draft', 'pending', 'private');
+        $statuses    = Azure_Selling_Access::can_manage_shop() ? array('publish', 'draft', 'pending', 'private') : array('publish');
         $status_in   = "'" . implode("','", array_map('esc_sql', $statuses)) . "'";
         $term_as_int = ctype_digit($term) ? (int) $term : 0;
 

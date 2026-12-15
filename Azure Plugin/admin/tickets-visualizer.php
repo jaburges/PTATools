@@ -12,19 +12,23 @@ if (!class_exists('WooCommerce') || !class_exists('Azure_Tickets_Visualizer')) {
     echo '<div class="notice notice-warning inline"><p>' . esc_html__('WooCommerce is needed for the seat visualizer.', 'azure-plugin') . '</p></div>';
     return;
 }
-if (!current_user_can(Azure_Tickets_Visualizer::CAP)) {
-    echo '<div class="notice notice-warning inline"><p>' . esc_html__('The visualizer shows buyers\' names and emails, so only shop managers and administrators can open it.', 'azure-plugin') . '</p></div>';
-    return;
+$full_map = Azure_Tickets_Module::can_manage_sales();
+if (!$full_map && !current_user_can('pta_ticket_seats')) {
+    wp_die(esc_html__('You cannot view seating maps.', 'azure-plugin'), 403);
 }
 
-$events = Azure_Tickets_Visualizer::events();
-list($event_id, $product_id) = Azure_Tickets_Visualizer::pick($events, absint($_GET['product'] ?? 0));
+$events = Azure_Tickets_Visualizer::events(array('Azure_Tickets_Module', 'can_manage_seats'));
+$wanted = absint($_GET['product'] ?? 0);
+list($event_id, $product_id) = Azure_Tickets_Visualizer::pick($events, $wanted);
+if (!$full_map && $wanted && $wanted !== $product_id && $wanted !== $event_id) {
+    wp_die(esc_html__('You cannot view seating for this performance.', 'azure-plugin'), 403);
+}
 ?>
 <div class="ptv">
     <?php if (!$events): ?>
         <h2><?php esc_html_e('Seat visualizer', 'azure-plugin'); ?></h2>
         <div class="notice notice-info inline"><p>
-            <?php esc_html_e('No ticket product has a venue yet. Choose a venue on the ticket product\'s Seating tab, then come back here.', 'azure-plugin'); ?>
+            <?php esc_html_e('No seating maps are available to you.', 'azure-plugin'); ?>
         </p></div>
     </div>
     <?php return; endif; ?>
@@ -32,7 +36,7 @@ list($event_id, $product_id) = Azure_Tickets_Visualizer::pick($events, absint($_
     <?php
     $event = $events[$event_id];
     $sold = Azure_Tickets_Visualizer::sold_counts(array_keys($event['performances']));
-    $snap = Azure_Tickets_Visualizer::snapshot($product_id);
+    $snap = Azure_Tickets_Visualizer::viewer_snapshot($product_id);
     $tab_url = admin_url('admin.php?page=azure-plugin-tickets&tab=visualizer');
     ?>
     <div class="ptv-head">
@@ -120,17 +124,19 @@ list($event_id, $product_id) = Azure_Tickets_Visualizer::pick($events, absint($_
 
     <?php $box = Azure_Tickets_Visualizer::bounds($snap['layout']); ?>
     <?php
-    $door = array(
+    $door = $full_map ? array(
         'url'     => admin_url('admin-ajax.php'),
         'action'  => Azure_Tickets_Visualizer::DOOR_ACTION,
         'nonce'   => wp_create_nonce(Azure_Tickets_Visualizer::DOOR_ACTION),
         'product' => $product_id,
-    );
+    ) : null;
     ?>
     <div class="ptv-map" data-w="<?php echo (int) $box['w']; ?>" data-h="<?php echo (int) $box['h']; ?>" data-door="<?php echo esc_attr(wp_json_encode($door)); ?>">
         <?php echo Azure_Tickets_Visualizer::map_html($snap['layout'], $snap['sections'], $snap['occ'], array('focusable' => true)); // Escaped as it is built. ?>
     </div>
+    <?php if ($full_map): ?>
     <p class="ptv-note"><?php esc_html_e('Hover over (or tab to) a seat to see who has it; the seats bought with it light up. Click a sold seat to open its order. Right-click it (or press the menu key) to check that order in without a QR code, all at once or seat by seat, or to undo a seat\'s check-in. Right-click a free seat to mark it sold at the door. The map shows the moment the page loaded, apart from your own check-ins; reload to catch up.', 'azure-plugin'); ?></p>
+    <?php endif; ?>
     <div class="ptv-tip" role="status" hidden></div>
 
     <script type="application/json" id="ptv-data"><?php echo wp_json_encode(Azure_Tickets_Visualizer::client_data($snap), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?></script>

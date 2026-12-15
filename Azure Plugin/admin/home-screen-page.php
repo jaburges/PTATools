@@ -38,9 +38,9 @@ $screen = (isset($screen) && $screen === 'notifications') ? 'notifications' : 'p
 ?>
 <div class="wrap">
     <h1><?php echo $screen === 'notifications' ? esc_html__('Notifications', 'azure-plugin') : esc_html__('Mobile App', 'azure-plugin'); ?></h1>
-    <?php Azure_Home_Screen::render_module_switch('home_screen', $screen === 'notifications'
-        ? __('Scheduled notifications for people who allowed them.', 'azure-plugin')
-        : __('Pinned home-screen icon and scheduled notifications.', 'azure-plugin')); ?>
+    <?php if ($screen === 'pin'): ?>
+        <?php Azure_Home_Screen::render_module_switch('home_screen', __('Pinned home-screen icon and scheduled notifications.', 'azure-plugin')); ?>
+    <?php endif; ?>
 
     <?php if ($notice !== ''): ?>
         <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
@@ -51,7 +51,7 @@ $screen = (isset($screen) && $screen === 'notifications') ? 'notifications' : 'p
     <?php elseif ($screen === 'pin'): ?>
 
     <form method="post" style="background:#fff;border:1px solid #c3c4c7;padding:16px;margin:0 0 20px;max-width:760px;">
-        <?php wp_nonce_field(Azure_Home_Screen::NONCE); ?>
+        <?php wp_nonce_field(Azure_Home_Screen::ADMIN_NONCE); ?>
         <input type="hidden" name="pta_home_screen_action" value="pin" />
         <label>
             <input type="checkbox" name="show_pin" value="1" <?php checked($show_pin); ?> />
@@ -71,13 +71,18 @@ $screen = (isset($screen) && $screen === 'notifications') ? 'notifications' : 'p
         ?>
     </p>
 
-    <h2><?php echo $editing ? esc_html__('Edit notification', 'azure-plugin') : esc_html__('New notification', 'azure-plugin'); ?></h2>
+    <?php if ($can_draft || $editing): ?>
+    <h2><?php echo !$can_draft ? esc_html__('Review notification', 'azure-plugin') : ($editing ? esc_html__('Edit notification', 'azure-plugin') : esc_html__('New notification', 'azure-plugin')); ?></h2>
     <form method="post" style="background:#fff;border:1px solid #c3c4c7;padding:16px;margin:0 0 24px;max-width:760px;">
-        <?php wp_nonce_field(Azure_Home_Screen::NONCE); ?>
+        <?php wp_nonce_field(Azure_Home_Screen::ADMIN_NONCE); ?>
         <input type="hidden" name="pta_home_screen_action" value="save" />
         <?php if ($editing): ?>
             <input type="hidden" name="notification_id" value="<?php echo (int) $editing->id; ?>" />
+            <?php if (!$can_draft): ?>
+                <?php wp_nonce_field('pta_review_notification_' . hash('sha256', serialize($editing)), 'review_nonce', false); ?>
+            <?php endif; ?>
         <?php endif; ?>
+        <fieldset <?php disabled(!$can_draft); ?>>
         <table class="form-table" role="presentation">
             <tr>
                 <th scope="row"><label for="pta-push-title"><?php esc_html_e('Title', 'azure-plugin'); ?></label></th>
@@ -121,17 +126,23 @@ $screen = (isset($screen) && $screen === 'notifications') ? 'notifications' : 'p
                     </div>
                 </td>
             </tr>
-            <tr>
-                <th scope="row"><label for="pta-push-when"><?php esc_html_e('Send at', 'azure-plugin'); ?></label></th>
-                <td><input type="datetime-local" id="pta-push-when" name="send_at" value="<?php echo esc_attr($send_local); ?>" /></td>
-            </tr>
         </table>
+        </fieldset>
+        <?php if ($can_send): ?>
+            <label for="pta-push-when"><?php esc_html_e('Send at', 'azure-plugin'); ?></label>
+            <input type="datetime-local" id="pta-push-when" name="send_at" value="<?php echo esc_attr($send_local); ?>" />
+        <?php endif; ?>
         <p>
+            <?php if ($can_draft): ?>
             <button type="submit" class="button" name="save_draft" value="1"><?php esc_html_e('Save draft', 'azure-plugin'); ?></button>
+            <?php endif; ?>
+            <?php if ($can_send): ?>
             <button type="submit" class="button button-secondary" name="schedule" value="1"><?php esc_html_e('Schedule', 'azure-plugin'); ?></button>
             <button type="submit" class="button button-primary" name="send_now" value="1"><?php esc_html_e('Send now', 'azure-plugin'); ?></button>
+            <?php endif; ?>
         </p>
     </form>
+    <?php endif; ?>
 
     <h2><?php esc_html_e('Notifications', 'azure-plugin'); ?></h2>
     <table class="widefat striped">
@@ -171,15 +182,17 @@ $screen = (isset($screen) && $screen === 'notifications') ? 'notifications' : 'p
                     <td><?php echo esc_html($note->status); ?></td>
                     <td><?php echo (int) $note->sent_count; ?> / <?php echo (int) $note->failed_count; ?> <?php esc_html_e('failed', 'azure-plugin'); ?></td>
                     <td>
-                        <?php if (in_array($note->status, array('draft', 'scheduled'), true)): ?>
-                            <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-notifications&action=edit&id=' . (int) $note->id)); ?>"><?php esc_html_e('Edit', 'azure-plugin'); ?></a>
+                        <?php if ($note->status === 'draft' || ($note->status === 'scheduled' && $can_send)): ?>
+                            <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-notifications&action=edit&id=' . (int) $note->id)); ?>"><?php echo $can_draft ? esc_html__('Edit', 'azure-plugin') : esc_html__('Review and send', 'azure-plugin'); ?></a>
                         <?php endif; ?>
+                        <?php if ($admin): ?>
                         <form method="post" style="display:inline;">
-                            <?php wp_nonce_field(Azure_Home_Screen::NONCE); ?>
+                            <?php wp_nonce_field(Azure_Home_Screen::ADMIN_NONCE); ?>
                             <input type="hidden" name="pta_home_screen_action" value="delete" />
                             <input type="hidden" name="notification_id" value="<?php echo (int) $note->id; ?>" />
                             <button type="submit" class="button-link" style="color:#b32d2e;" onclick="return confirm('<?php echo esc_js(__('Delete this notification?', 'azure-plugin')); ?>');"><?php esc_html_e('Delete', 'azure-plugin'); ?></button>
                         </form>
+                        <?php endif; ?>
                     </td>
                 </tr>
             <?php endforeach; ?>

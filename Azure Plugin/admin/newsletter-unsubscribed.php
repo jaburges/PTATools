@@ -94,8 +94,10 @@ $date_format = get_option('date_format') . ' ' . get_option('time_format');
                 <tr>
                     <td><?php echo esc_html($row->email); ?></td>
                     <td>
-                        <?php if (!empty($row->user_id) && !empty($row->display_name)): ?>
+                        <?php if (!empty($row->user_id) && !empty($row->display_name) && current_user_can('edit_user', $row->user_id)): ?>
                             <a href="<?php echo esc_url(admin_url('user-edit.php?user_id=' . (int) $row->user_id)); ?>"><?php echo esc_html($row->display_name); ?></a>
+                        <?php elseif (!empty($row->display_name)): ?>
+                            <?php echo esc_html($row->display_name); ?>
                         <?php else: ?>
                             &mdash;
                         <?php endif; ?>

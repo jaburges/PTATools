@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/../includes/class-selling-access.php';
+
 $active_tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'auction';
 if ($active_tab === 'rules') {
     $url = admin_url('admin.php?page=azure-plugin-system&tab=rules');
@@ -23,9 +25,16 @@ if (in_array($active_tab, array('parent-tools', 'parent-children-import', 'produ
     wp_safe_redirect(admin_url('admin.php?page=azure-plugin-user-management&tab=role-editor'));
     exit;
 }
-$valid_tabs = array('auction', 'classes', 'product-fields', 'donations', 'reports');
-if (!in_array($active_tab, $valid_tabs)) {
-    $active_tab = 'auction';
+$selling_tabs = array(
+    'auction'        => array('hammer', __('Auction', 'azure-plugin')),
+    'classes'        => array('welcome-learn-more', __('Classes', 'azure-plugin')),
+    'product-fields' => array('forms', __('Product Fields', 'azure-plugin')),
+    'donations'      => array('heart', __('Donations', 'azure-plugin')),
+    'reports'        => array('media-spreadsheet', __('Reports', 'azure-plugin')),
+);
+$selling_tabs = array_filter($selling_tabs, array('Azure_Selling_Access', 'tab_capability'), ARRAY_FILTER_USE_KEY);
+if (!isset($selling_tabs[$active_tab])) {
+    wp_die(esc_html__('Forbidden', 'azure-plugin'), 403);
 }
 
 $GLOBALS['azure_tab_mode'] = true;
@@ -34,26 +43,14 @@ $GLOBALS['azure_tab_mode'] = true;
     <h1><span class="dashicons dashicons-cart"></span> <?php _e('Selling', 'azure-plugin'); ?></h1>
 
     <nav class="azure-tabs-nav">
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=auction')); ?>"
-           class="azure-tab-link <?php echo $active_tab === 'auction' ? 'active' : ''; ?>">
-            <span class="dashicons dashicons-hammer"></span> Auction
+        <?php foreach ($selling_tabs as $tab_id => $tab_info):
+            $slug = 'azure-plugin-selling' . ($tab_id === 'auction' ? '' : '-' . $tab_id);
+        ?>
+        <a href="<?php echo esc_url(admin_url('admin.php?page=' . $slug)); ?>"
+           class="azure-tab-link <?php echo $active_tab === $tab_id ? 'active' : ''; ?>">
+            <span class="dashicons dashicons-<?php echo esc_attr($tab_info[0]); ?>"></span> <?php echo esc_html($tab_info[1]); ?>
         </a>
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=classes')); ?>"
-           class="azure-tab-link <?php echo $active_tab === 'classes' ? 'active' : ''; ?>">
-            <span class="dashicons dashicons-welcome-learn-more"></span> Classes
-        </a>
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=product-fields')); ?>"
-           class="azure-tab-link <?php echo $active_tab === 'product-fields' ? 'active' : ''; ?>">
-            <span class="dashicons dashicons-forms"></span> Product Fields
-        </a>
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=donations')); ?>"
-           class="azure-tab-link <?php echo $active_tab === 'donations' ? 'active' : ''; ?>">
-            <span class="dashicons dashicons-heart"></span> Donations
-        </a>
-        <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-selling&tab=reports')); ?>"
-           class="azure-tab-link <?php echo $active_tab === 'reports' ? 'active' : ''; ?>">
-            <span class="dashicons dashicons-media-spreadsheet"></span> Reports
-        </a>
+        <?php endforeach; ?>
     </nav>
 
     <?php
