@@ -19,6 +19,7 @@ class Azure_AI_Connectors_Skill {
         'content'  => 'Pages and posts',
         'media'    => 'Media Library',
         'newsletter' => 'Draft newsletters',
+        'volunteer' => 'Volunteer sign-ups',
         'calendar' => 'Calendar',
         'store'    => 'Store',
         'catalog'  => 'Store setup',
@@ -55,6 +56,7 @@ class Azure_AI_Connectors_Skill {
         $mcp = Azure_AI_Connectors_Module::mcp_url();
         $page = Azure_AI_Connectors_Module::user_page_url();
         $newsletters = Azure_AI_Connectors_Access::newsletter_enabled() ? 'draft newsletters, ' : '';
+        $volunteers = Azure_AI_Connectors_Access::volunteer_enabled() ? 'volunteer sign-up sheets, ' : '';
 
         $available = array();
         if ($user && !empty($user->ID)) {
@@ -64,12 +66,12 @@ class Azure_AI_Connectors_Skill {
         $md = array();
         $md[] = '---';
         $md[] = 'name: ' . self::slug();
-        $md[] = 'description: Work on ' . self::yaml_safe($site) . ' (' . $host . ') through its PTA Tools MCP server - pages and posts, Media Library files, ' . $newsletters . 'calendar events, the store (products, orders, coupons, report exports) and site admin - acting as the signed-in user with that user\'s WordPress permissions.';
+        $md[] = 'description: Work on ' . self::yaml_safe($site) . ' (' . $host . ') through its PTA Tools MCP server - pages and posts, Media Library files, ' . $newsletters . $volunteers . 'calendar events, the store (products, orders, coupons, report exports) and site admin - acting as the signed-in user with that user\'s WordPress permissions.';
         $md[] = '---';
         $md[] = '';
         $md[] = '# ' . $site . ' PTA Tools';
         $md[] = '';
-        $md[] = 'Use this when the user wants to read or change things on ' . $host . ': pages, posts, Media Library files, ' . $newsletters . 'calendar events, store products, orders, coupons or order reports.';
+        $md[] = 'Use this when the user wants to read or change things on ' . $host . ': pages, posts, Media Library files, ' . $newsletters . $volunteers . 'calendar events, store products, orders, coupons or order reports.';
         $md[] = '';
         $md[] = '## Server';
         $md[] = '';
@@ -93,6 +95,10 @@ class Azure_AI_Connectors_Skill {
         if ($newsletters !== '') {
             $md[] = '';
             $md[] = Azure_AI_Connectors_MCP::NEWSLETTER_INSTRUCTIONS;
+        }
+        if ($volunteers !== '') {
+            $md[] = '';
+            $md[] = Azure_AI_Connectors_MCP::VOLUNTEER_INSTRUCTIONS;
         }
         $md[] = '';
         $md[] = '## Connect your assistant';

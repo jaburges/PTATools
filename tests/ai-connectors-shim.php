@@ -88,8 +88,8 @@ class AI_Test {
     }
 
     /** In-memory copy of the three AI Connectors tables plus sso_users. */
-    public static function fresh_db() {
-        $db = new Sqlite_WPDB();
+    public static function fresh_db($db = null) {
+        $db = $db ?? new Sqlite_WPDB();
         $db->exec("CREATE TABLE wp_azure_ai_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE, token_type TEXT NOT NULL,
             token_hint TEXT NOT NULL DEFAULT '', user_id INTEGER NOT NULL DEFAULT 0, client_id TEXT NOT NULL DEFAULT '',
@@ -113,7 +113,7 @@ class AI_Test {
         return $db;
     }
 
-    public static function reset() {
+    public static function reset($db = null) {
         WP_Shim::reset();
         self::$users = array();
         self::$current = 0;
@@ -122,7 +122,7 @@ class AI_Test {
         self::$meta_caps = null;
         Azure_AI_Connectors_Settings::reset_cache();
         Azure_AI_Connectors_Registry::reset();
-        self::fresh_db();
+        self::fresh_db($db);
     }
 }
 

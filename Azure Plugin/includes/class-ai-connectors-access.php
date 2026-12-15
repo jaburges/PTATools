@@ -25,6 +25,12 @@ class Azure_AI_Connectors_Access {
 
     const NEWSLETTER_CAP = 'pta_newsletter_edit';
 
+    /**
+     * The capability the Volunteer Sign up admin page needs. Volunteer names
+     * and emails, and every volunteer write, require it.
+     */
+    const VOLUNTEER_CAP = 'access_pta_tools';
+
     /** Group used for unlabelled destructive and admin tools. */
     const ADMIN_GROUP = 'admin';
 
@@ -33,10 +39,10 @@ class Azure_AI_Connectors_Access {
      * listed get nothing.
      */
     const DEFAULTS = array(
-        'azuread'      => array('content', 'content_create', 'media', 'reports'),
+        'azuread'      => array('content', 'content_create', 'media', 'reports', 'volunteer'),
         'shop_manager' => array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons'),
         'finance'      => array('media', 'reports', 'reports_edit', 'products', 'catalog', 'orders', 'coupons', 'stripe'),
-        'editor'       => array('content', 'content_create', 'content_trash', 'media'),
+        'editor'       => array('content', 'content_create', 'content_trash', 'media', 'volunteer'),
         'author'       => array('content', 'content_create', 'media'),
         'contributor'  => array('content', 'content_create'),
         'communications' => array('newsletter'),
@@ -44,6 +50,10 @@ class Azure_AI_Connectors_Access {
 
     public static function newsletter_enabled() {
         return class_exists('Azure_Settings') && Azure_Settings::is_module_enabled('newsletter');
+    }
+
+    public static function volunteer_enabled() {
+        return class_exists('Azure_Settings') && Azure_Settings::is_module_enabled('volunteer');
     }
 
     /**
@@ -81,6 +91,10 @@ class Azure_AI_Connectors_Access {
             'content_trash'  => __('Pages and posts: move to the trash', 'azure-plugin'),
             'media'          => __('Media Library: list and upload files', 'azure-plugin'),
             'newsletter'     => __('Newsletters: read and edit drafts (no sending or scheduling)', 'azure-plugin'),
+            'volunteer'        => __('Volunteer sign-ups: sheets, slots and fill counts (no names or emails)', 'azure-plugin'),
+            'volunteer_people' => __('Volunteer sign-ups: names and emails of volunteers, and exports', 'azure-plugin'),
+            'volunteer_edit'   => __('Volunteer sign-ups: edit sheets and link them to events', 'azure-plugin'),
+            'volunteer_create' => __('Volunteer sign-ups: create sheets', 'azure-plugin'),
             'reports'        => __('Order reports: read and export', 'azure-plugin'),
             'reports_edit'   => __('Order reports: create and edit', 'azure-plugin'),
             'products'       => __('Products: create drafts, edit, publish, variations', 'azure-plugin'),

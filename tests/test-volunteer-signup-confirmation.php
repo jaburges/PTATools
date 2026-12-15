@@ -54,8 +54,15 @@ function wp_send_json_error($data = null) { throw new Json_Reply(false, $data); 
 
 /** Sums party sizes the way count_signups() asks MySQL to. */
 class Signup_WPDB extends Fake_WPDB {
+    public $before_lock;
     public function get_col($sql, $x = 0) { return array(); }
-    public function query($sql) { return 0; }
+    public function query($sql) {
+        if ($sql === 'START TRANSACTION' && $this->before_lock) {
+            call_user_func($this->before_lock, $this);
+            $this->before_lock = null;
+        }
+        return 0;
+    }
     public function get_var($sql) {
         if (stripos($sql, 'SUM(GREATEST(party_size') !== false) {
             $args = $this->prepare_args;
@@ -147,6 +154,25 @@ $t->check($r && $r->ok, 'signing up for a donate option succeeds');
 $t->equals('Donate to bulbs', $r->data['donate']['label'] ?? '', 'the reply carries the donate prompt');
 $t->equals('https://example.test/donate/?donate_amount=5', $r->data['donate']['amounts'][0]['url'] ?? '', 'with amount buttons from $5');
 $t->equals(1, count(Signup_State::$mail), 'and the confirmation email still goes out');
+
+// An MCP write committed after the initial AJAX read but before the signup acquired the sheet lock.
+Signup_State::$user_id = 8;
+Signup_State::$mail = array();
+$wpdb->tables['wp_azure_volunteer_sheets'][] = array('id' => 2, 'status' => 'open');
+$wpdb->tables['wp_azure_volunteer_activities'][] = array('id' => 24, 'sheet_id' => 2, 'name' => 'Cleanup', 'spots_needed' => 1);
+$before = $wpdb->tables['wp_azure_volunteer_signups'];
+foreach (array(
+    'capacity reduced to current fill' => array(22, function ($db) { $db->update('wp_azure_volunteer_activities', array('spots_needed' => 3), array('id' => 22)); }),
+    'converted to template' => array(24, function ($db) { $db->update('wp_azure_volunteer_sheets', array('is_template' => 1), array('id' => 2)); }),
+    'slot removed' => array(24, function ($db) { $db->delete('wp_azure_volunteer_activities', array('id' => 24)); }),
+) as $change => list($id, $callback)) {
+    $wpdb->update('wp_azure_volunteer_sheets', array('is_template' => 0), array('id' => 2));
+    $wpdb->before_lock = $callback;
+    $r = run_signup($vs, array('activity_ids' => array($id)));
+    $t->check($r && !$r->ok && $wpdb->before_lock === null && $before === $wpdb->tables['wp_azure_volunteer_signups'],
+        "$change: stale signup refused after locking");
+}
+$t->equals(array(), Signup_State::$mail, 'no confirmation for stale signups');
 
 $_POST = array();
 exit($t->finish() > 0 ? 1 : 0);

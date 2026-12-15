@@ -6,7 +6,8 @@
  * credential is dropped, long text is reduced to its length, and email
  * addresses are masked the same way the plugin's own logs mask them.
  * Uploaded file data is reduced to its length and URLs lose their query
- * string and fragment, where signed links carry their tokens.
+ * string and fragment, where signed links carry their tokens. Newsletter
+ * and volunteer tools keep only identifiers.
  */
 
 if (!defined('ABSPATH')) {
@@ -38,10 +39,13 @@ class Azure_AI_Connectors_Audit {
             return;
         }
         $args = $entry['args'] ?? array();
-        if (strpos($entry['tool'] ?? '', 'nl_') === 0) {
+        $tool = (string) ($entry['tool'] ?? '');
+        $newsletter = strpos($tool, 'nl_') === 0;
+        if ($newsletter || strpos($tool, 'vol_') === 0) {
             // Store only identifiers, retaining the full order even beyond
-            // the generic summary's 20-item cutoff. Never include draft copy.
-            $summary = wp_json_encode(self::newsletter_ids($args));
+            // the generic summary's 20-item cutoff. Never include draft copy
+            // or anything that could name a volunteer.
+            $summary = wp_json_encode($newsletter ? self::newsletter_ids($args) : self::volunteer_args($args));
             if (in_array($entry['status'] ?? '', array(self::STATUS_INVALID, self::STATUS_ERROR), true)) {
                 // Validation and callback error messages can echo user input.
                 $entry['message'] = '';
@@ -84,6 +88,60 @@ class Azure_AI_Connectors_Audit {
             $ids['block_ids'] = array_values(array_filter(array_slice($args['block_ids'], 0, 500), $valid));
         }
         return $ids;
+    }
+
+    /**
+     * Volunteer tools: ids, fixed enum values and the names of changed
+     * fields. Titles, descriptions and search text are free text that can
+     * name a person, so their values are never kept.
+     */
+    private static function volunteer_args($args) {
+        $out = array();
+        if (!is_array($args)) {
+            return $out;
+        }
+        foreach (array('id', 'event_id', 'slot_id', 'limit', 'page') as $key) {
+            if (isset($args[$key]) && is_numeric($args[$key])) {
+                $out[$key] = (int) $args[$key];
+            }
+        }
+        $enums = array(
+            'when'   => array('upcoming', 'past', 'all'),
+            'status' => array('open', 'closed', 'any'),
+            'format' => array('rows', 'csv'),
+        );
+        foreach ($enums as $key => $allowed) {
+            if (isset($args[$key]) && in_array($args[$key], $allowed, true)) {
+                $out[$key] = $args[$key];
+            }
+        }
+        foreach (array('from', 'to') as $key) {
+            if (isset($args[$key]) && is_string($args[$key]) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $args[$key])) {
+                $out[$key] = $args[$key];
+            }
+        }
+        foreach (array('series', 'confirm') as $key) {
+            if (isset($args[$key]) && is_bool($args[$key])) {
+                $out[$key] = $args[$key];
+            }
+        }
+        $fields = array_intersect(array_keys($args), array('title', 'description', 'event_date', 'event_location', 'grade', 'teacher', 'allow_group', 'allow_teen', 'search'));
+        if ($fields) {
+            $out['fields'] = array_values($fields);
+        }
+        if (isset($args['slots']) && is_array($args['slots'])) {
+            $out['slots'] = count($args['slots']);
+            $ids = array();
+            foreach (array_slice($args['slots'], 0, 50) as $slot) {
+                if (is_array($slot) && isset($slot['id']) && is_int($slot['id'])) {
+                    $ids[] = $slot['id'];
+                }
+            }
+            if ($ids) {
+                $out['slot_ids'] = $ids;
+            }
+        }
+        return $out;
     }
 
     /**
