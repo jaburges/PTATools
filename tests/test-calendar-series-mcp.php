@@ -343,7 +343,7 @@ $audit_rows = $w['wpdb']->tables['wp_azure_ai_audit'] ?? array();
 $v = mcp_world();
 Azure_Calendar_Mapping_Manager::set_mcp_allowed(2, true);
 list($err, $data, $text) = cal(1, 'cal_create_series', series_args(array('mapping_id' => 2, 'title' => 'Art docent', 'days_of_week' => array('wednesday'),
-    'volunteer_sheet' => array('title' => 'Art docent helpers', 'slots' => array(array('name' => 'Docent', 'spots_needed' => 2)))))); 
+    'volunteer_sheet' => array('title' => 'Art docent helpers', 'slots' => array(array('name' => 'Docent', 'spots_needed' => 2))))));
 $t->check(!$err && !empty($data['volunteer_sheet']['linked']) && $data['volunteer_sheet']['created'] === true, 'create can add a new volunteer sheet and link it to every date', $err ? $text : json_encode($data['volunteer_sheet'] ?? null));
 $template = Azure_Volunteer_Signup::get_sheet((int) ($data['volunteer_sheet']['sheet_id'] ?? 0));
 $t->check($template && (int) $template->is_template === 1 && $template->series_key === Azure_Volunteer_Signup::build_series_key('CAL-ART', $data['series'] ? Azure_Calendar_Series_Manager::get($data['series']['id'])['series_master_id'] : '', ''), 'the sheet becomes the template for the new Outlook series');

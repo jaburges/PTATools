@@ -74,15 +74,15 @@ class Azure_Calendar_Shortcode {
      * Usage: [azure_calendar id="calendar_id" view="month" height="600px"]
      * 
      * For shared mailboxes, use:
-     * [azure_calendar id="calendar_id" user_email="user@domain.com" mailbox_email="shared@domain.com"]
+     * [azure_calendar id="calendar_id" mailbox_email="shared@domain.com"]
      * 
-     * Legacy support: 'email' parameter is treated as mailbox_email, and user_email is fetched from settings
+     * Legacy 'email' selects a mailbox. Authentication comes from the shared sign-in.
      */
     public function calendar_shortcode($atts) {
         $atts = shortcode_atts(array(
             'id' => '',
             'email' => '', // Legacy: treated as mailbox_email for shared mailbox access
-            'user_email' => '', // Authenticated user who has token
+            'user_email' => '', // Legacy own-calendar hint, not a credential
             'mailbox_email' => '', // Shared mailbox to access (optional)
             'view' => 'month', // month, week, day, list
             'height' => '600px',
@@ -155,50 +155,12 @@ class Azure_Calendar_Shortcode {
             return '<p class="azure-calendar-error">Calendar service is not available.</p>';
         }
         
-        // Handle email parameters for shared mailbox access
-        // If 'email' is provided (legacy), treat it as the mailbox_email
-        // and get user_email from calendar embed settings
-        $mailbox_email = !empty($atts['mailbox_email']) ? sanitize_email($atts['mailbox_email']) : null;
-        $user_email = !empty($atts['user_email']) ? sanitize_email($atts['user_email']) : null;
-        
-        // Legacy support: if 'email' is provided but not 'mailbox_email' or 'user_email'
-        if (!empty($atts['email']) && empty($mailbox_email)) {
-            $mailbox_email = sanitize_email($atts['email']);
+        // A legacy user_email-only embed used /me. Preserve that target;
+        // an unqualified calendar still uses the configured default mailbox.
+        $mailbox_email = sanitize_email($atts['mailbox_email'] ?: $atts['email']);
+        if (!$mailbox_email && empty($atts['user_email'])) {
+            $mailbox_email = Azure_Settings::get_setting('calendar_embed_mailbox_email', '');
         }
-        
-        // If we have a mailbox but no user_email, get the authenticated user from settings
-        if ($mailbox_email && !$user_email) {
-            $settings = Azure_Settings::get_all_settings();
-            // Use the calendar-embed user email if set (legacy tec_calendar_user_email
-            // is read as fall-back during the TEC retirement and will be removed
-            // when the one-shot migration deletes the option).
-            $user_email = $settings['calendar_embed_user_email'] ?? $settings['tec_calendar_user_email'] ?? '';
-            
-            if (empty($user_email)) {
-                Azure_Logger::warning("Calendar Shortcode: Mailbox email provided but no authenticated user configured. Please set up Calendar Embed authentication.", 'Calendar');
-                return '<p class="azure-calendar-error">Calendar authentication not configured. Please contact the site administrator.</p>';
-            }
-        }
-        
-        // If no emails specified at all, try to get both from settings
-        if (!$user_email && !$mailbox_email) {
-            $settings = Azure_Settings::get_all_settings();
-            $user_email = $settings['calendar_embed_user_email'] ?? '';
-            $mailbox_email = $settings['calendar_embed_mailbox_email'] ?? '';
-            
-            // If still no user_email, check if they're using the same email for both
-            if (empty($user_email)) {
-                Azure_Logger::warning("Calendar Shortcode: No user_email configured. Please set up Calendar Embed authentication.", 'Calendar');
-            }
-        }
-        
-        // If no mailbox specified, user_email is both the token holder and calendar owner
-        if (!$mailbox_email && $user_email) {
-            // User is accessing their own calendar
-            $mailbox_email = null;
-        }
-        
-        Azure_Logger::debug("Calendar Shortcode: Fetching events for calendar {$atts['id']}, user_email: " . ($user_email ?: 'default') . ", mailbox_email: " . ($mailbox_email ?: 'none'), 'Calendar');
         
         $events = $graph_api->get_calendar_events(
             $atts['id'],
@@ -206,11 +168,11 @@ class Azure_Calendar_Shortcode {
             $end_date,
             intval($atts['max_events']),
             false, // force_refresh
-            $user_email,
-            $mailbox_email
+            null,
+            $mailbox_email ?: null
         );
         
-        if ($events === false) {
+        if ($events === false || $graph_api->get_last_fetch_error() !== null) {
             return '<p class="azure-calendar-error">Failed to load calendar events.</p>';
         }
         
@@ -230,7 +192,7 @@ class Azure_Calendar_Shortcode {
      * Usage: [azure_calendar_events id="calendar_id" limit="10" format="list"]
      *
      * For shared mailboxes:
-     * [azure_calendar_events id="calendar_id" user_email="user@domain.com" mailbox_email="shared@domain.com"]
+     * [azure_calendar_events id="calendar_id" mailbox_email="shared@domain.com"]
      *
      * As of v3.91.11, when `pta_calendar_data_source = pta` (the
      * usual post-cutover state), this shortcode reads from
@@ -243,7 +205,7 @@ class Azure_Calendar_Shortcode {
         $atts = shortcode_atts(array(
             'id' => '',
             'email' => '', // Legacy: treated as mailbox_email
-            'user_email' => '', // Authenticated user who has token
+            'user_email' => '', // Legacy attribute; Graph uses the shared sign-in
             'mailbox_email' => '', // Shared mailbox to access
             'limit' => 10,
             'format' => 'list', // list, grid, compact
@@ -289,24 +251,7 @@ class Azure_Calendar_Shortcode {
         $start_date = $atts['upcoming_only'] ? date('Y-m-d\TH:i:s\Z') : date('Y-m-d\TH:i:s\Z', strtotime('-30 days'));
         $end_date = date('Y-m-d\TH:i:s\Z', strtotime('+90 days'));
 
-        // Handle email parameters for shared mailbox access
-        $mailbox_email = !empty($atts['mailbox_email']) ? sanitize_email($atts['mailbox_email']) : null;
-        $user_email = !empty($atts['user_email']) ? sanitize_email($atts['user_email']) : null;
-
-        // Legacy support: if 'email' is provided but not 'mailbox_email'
-        if (!empty($atts['email']) && empty($mailbox_email)) {
-            $mailbox_email = sanitize_email($atts['email']);
-        }
-
-        // If we have a mailbox but no user_email, get from settings
-        if ($mailbox_email && !$user_email) {
-            $settings = Azure_Settings::get_all_settings();
-            $user_email = $settings['calendar_embed_user_email'] ?? $settings['tec_calendar_user_email'] ?? '';
-
-            if (empty($user_email)) {
-                return '<p class="azure-calendar-error">Calendar authentication not configured.</p>';
-            }
-        }
+        $mailbox_email = sanitize_email($atts['mailbox_email'] ?: $atts['email']);
 
         $events = $graph_api->get_calendar_events(
             $atts['id'],
@@ -314,11 +259,11 @@ class Azure_Calendar_Shortcode {
             $end_date,
             intval($atts['limit']) * 2, // Get more to account for filtering
             false, // force_refresh
-            $user_email,
-            $mailbox_email
+            null,
+            $mailbox_email ?: null
         );
 
-        if ($events === false) {
+        if ($events === false || $graph_api->get_last_fetch_error() !== null) {
             return '<p class="azure-calendar-error">Failed to load events.</p>';
         }
 
