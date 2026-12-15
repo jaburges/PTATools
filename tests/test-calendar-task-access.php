@@ -86,7 +86,8 @@ $t->equals(403, calendar_action(new Azure_Calendar_Sync_Ajax(), 'ajax_manual_syn
 
 $calendar_caps = array('pta_calendar_embed');
 $publish = calendar_page();
-$t->check(strpos($publish, 'azure_toggle_calendar_embed') !== false && strpos($publish, 'azure_calendar_get_events') !== false, 'publisher lands on embedding and preview');
+$t->check(strpos($publish, 'azure_toggle_calendar_embed') !== false && strpos($publish, 'azure_calendar_embed_preview') !== false, 'publisher lands on embedding and preview');
+$t->check(strpos($publish, 'azure_calendar_get_events') === false, 'preview does not call the admin-only Graph action');
 foreach (array('private-test-value', 'calendar_client_secret', 'azure_plugin_settings', 'azure_save_calendar_timezone', 'azure_toggle_module', 'tab=settings') as $marker) {
     $t->check(strpos($publish, $marker) === false, "publishing omits $marker");
 }

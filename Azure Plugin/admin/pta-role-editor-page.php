@@ -8,6 +8,9 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+if (!Azure_PTA_Roster_Access::can_manage() || !current_user_can('promote_users')) {
+    wp_die(esc_html__('Administrator access required.', 'azure-plugin'), 403);
+}
 
 $wp_roles = wp_roles();
 $all_roles = $wp_roles->roles;

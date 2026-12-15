@@ -169,7 +169,6 @@ jQuery(document).ready(function($) {
     // Toggle calendar enable/disable for embedding
     $('.calendar-embed-toggle').change(function() {
         var calendarId = $(this).data('calendar-id');
-        var calendarName = $(this).data('calendar-name');
         var mailboxEmail = $(this).data('mailbox-email') || '';
         var enabled = $(this).is(':checked');
         var toggle = $(this).prop('disabled', true);
@@ -177,7 +176,6 @@ jQuery(document).ready(function($) {
         $.post(ajaxurl, {
             action: 'azure_toggle_calendar_embed',
             calendar_id: calendarId,
-            calendar_name: calendarName,
             mailbox_email: mailboxEmail,
             enabled: enabled,
             nonce: azure_plugin_ajax.nonce
@@ -205,7 +203,7 @@ jQuery(document).ready(function($) {
         container.html('Loading calendar preview...');
 
         $.post(ajaxurl, {
-            action: 'azure_calendar_get_events',
+            action: 'azure_calendar_embed_preview',
             calendar_id: calendarId,
             mailbox_email: mailboxEmail,
             max_events: 10,

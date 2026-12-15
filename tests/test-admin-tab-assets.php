@@ -27,7 +27,7 @@ if (!function_exists('wp_unslash')) {
     function wp_unslash($value) { return $value; }
 }
 if (!function_exists('current_user_can')) {
-    function current_user_can($cap) { return in_array($cap, array('manage_options', 'manage_woocommerce'), true); }
+    function current_user_can($cap) { return empty($GLOBALS['delegate']) && in_array($cap, array('manage_options', 'manage_woocommerce'), true); }
 }
 function wp_enqueue_style($handle) { $GLOBALS['tab_assets'][] = $handle; }
 function wp_enqueue_script($handle) { $GLOBALS['tab_assets'][] = $handle; }
@@ -96,5 +96,12 @@ $t->check(in_array('azure-admin-menu-editor', $assets, true), 'System Admin Menu
 $t->check(in_array('azure-admin-tabs', $assets, true), 'System Admin Menu entry: role filtering styles load');
 $assets = assets_for(array('page' => 'azure-plugin-system-config'));
 $t->check(in_array('azure-calendar-frontend', $assets, true), 'System Config entry: its styles load');
+
+$sync = ['page'=>'azure-plugin-calendar','tab'=>'settings','section'=>'sync'];
+$t->check(in_array('azure-calendar-sync-admin', assets_for($sync), true), 'admin sync settings have sync controls');
+$t->check(in_array('azure-calendar-sync-admin', assets_for(['page'=>'azure-plugin-calendar','tab'=>'sync']), true), 'legacy sync link works');
+$GLOBALS['delegate'] = true;
+$t->check(!in_array('azure-calendar-sync-admin', assets_for($sync), true), 'delegates do not load sync controls');
+$t->check(!in_array('azure-calendar-sync-admin', assets_for(['page'=>'azure-plugin-calendar','tab'=>'embed']), true), 'embed task omits sync controls');
 
 exit($t->finish() === 0 ? 0 : 1);
