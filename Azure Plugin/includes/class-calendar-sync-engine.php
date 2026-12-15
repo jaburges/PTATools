@@ -334,6 +334,11 @@ class Azure_Calendar_Sync_Engine {
 
         $truncated = method_exists($this->graph_api, 'is_last_fetch_truncated')
             && $this->graph_api->is_last_fetch_truncated();
+        if ($truncated) {
+            // A missing page could contain another occurrence with the same
+            // identity. Do not relink a post using only part of the series.
+            return $this->fetch_failed_result($calendar_id, 'Graph has more events than one sync reads (' . count($events) . ' read)');
+        }
 
         $synced       = 0;
         $errors       = 0;
@@ -353,10 +358,10 @@ class Azure_Calendar_Sync_Engine {
                 $categories = class_exists('Azure_Calendar_Mapping_Manager')
                     ? Azure_Calendar_Mapping_Manager::categories_for_event($event, $category_or_mapping)
                     : (is_string($category_or_mapping) ? array($category_or_mapping) : array());
-                $wrote = false;
+                $wrote = true;
                 foreach ($write_types as $post_type) {
-                    if ($this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email)) {
-                        $wrote = true;
+                    if (!$this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email)) {
+                        $wrote = false;
                     }
                 }
                 if ($wrote) {
@@ -378,8 +383,10 @@ class Azure_Calendar_Sync_Engine {
         // than the safety cap allows.
         $deleted       = 0;
         $prune_skipped = '';
-        if ($truncated) {
-            $prune_skipped = 'Graph has more events than one sync reads (' . count($events) . ' read); events missing from Outlook were not removed';
+        if ($errors) {
+            $prune_skipped = 'One or more Outlook events could not be saved; nothing was removed';
+        } elseif (defined('EMPTY_TRASH_DAYS') && !EMPTY_TRASH_DAYS) {
+            $prune_skipped = 'WordPress trash is disabled; refusing permanent deletion';
         } else {
             $limits = self::prune_limits($calendar_id);
             $plans  = array();
@@ -399,7 +406,7 @@ class Azure_Calendar_Sync_Engine {
         }
 
         if ($prune_skipped !== '') {
-            $errors++;
+            $errors = max(1, $errors);
             Azure_Logger::error("Calendar Sync Engine: {$calendar_id} prune skipped - {$prune_skipped}. Sign-up sheet cleanup skipped too.", 'Calendar');
         } elseif (class_exists('Azure_Volunteer_Signup')) {
             $orphans = Azure_Volunteer_Signup::purge_orphan_sheets();

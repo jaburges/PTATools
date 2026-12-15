@@ -352,7 +352,7 @@ $graph->events = array();
 $all = run_sync($graph);
 $t->equals(18, $all['events_deleted'], 'with the limits off, a full prune runs');
 
-// A truncated fetch upserts what it read but removes nothing.
+// Never relink occurrences from a partial batch.
 reset_world();
 $graph = new Sync_Test_Graph();
 $graph->events = events_range(1, 10);
@@ -360,7 +360,7 @@ run_sync($graph);
 $graph->events = events_range(1, 4);
 $graph->truncated = true;
 $trunc = run_sync($graph);
-$t->equals(4, $trunc['events_synced'], 'a truncated fetch still updates the events it read');
+$t->equals(0, $trunc['events_synced'], 'a truncated fetch makes no changes');
 $t->equals(0, $trunc['events_deleted'], 'a truncated fetch trashes nothing');
 $t->check(empty($trunc['success']) && $trunc['errors'] === 1, 'a truncated fetch is reported as an error');
 
@@ -371,7 +371,9 @@ $graph->events = events_range(1, 10);
 run_sync($graph);
 $graph->events = events_range(1, 10);
 $graph->events[2]['start'] = 'not a date';
+$graph->events[2]['id'] = 'changed-outlook-id';
 $bad = run_sync($graph);
+$t->check(!$bad['success'] && $bad['prune_skipped'], 'a failed write under a new ID blocks cleanup of the old occurrence');
 $t->equals(1, $bad['errors'], 'an event that fails to save is counted as an error');
 $t->equals(0, $bad['events_deleted'], 'an event that fails to save is not pruned');
 $t->equals('publish', get_post_status(post_id_for('evt-3')), 'its existing post stays published');

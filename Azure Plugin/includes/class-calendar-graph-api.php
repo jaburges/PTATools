@@ -383,8 +383,10 @@ class Azure_Calendar_GraphAPI {
             
             Azure_Logger::info("Calendar API: Processed events count: " . count($processed_events), 'Calendar');
             
-            // Cache the results
-            $this->cache_data($cache_key, $processed_events, $this->cache_duration);
+            // The cache stores rows, not the completeness flag.
+            if (!$this->last_fetch_truncated) {
+                $this->cache_data($cache_key, $processed_events, $this->cache_duration);
+            }
             
             $mailbox_context = $mailbox_email ? " (mailbox: {$mailbox_email})" : '';
             Azure_Logger::info('Calendar API: Retrieved ' . count($processed_events) . ' events for calendar ' . $calendar_id . $mailbox_context);
@@ -455,10 +457,11 @@ class Azure_Calendar_GraphAPI {
                 $body = (string) wp_remote_retrieve_body($response);
                 Azure_Logger::debug("Calendar API: Events response code: {$code}{$where}", 'Calendar');
 
-                if ($code >= 200 && $code < 300) {
-                    $data = json_decode($body, true);
-                    if (is_array($data) && isset($data['value']) && is_array($data['value'])) {
-                        return $data;
+                if ($code === 200) {
+                    // Associative decoding alone turns both {} and [] into an
+                    // empty array. Only the latter can be an empty calendar.
+                    if (self::valid_events_page(json_decode($body))) {
+                        return json_decode($body, true);
                     }
                     $error = 'Graph returned an unreadable events response' . $where . ' (HTTP ' . $code . ', ' . strlen($body) . ' bytes)';
                     $retryable = true;
@@ -488,6 +491,37 @@ class Azure_Calendar_GraphAPI {
         }
 
         return null;
+    }
+
+    private static function valid_events_page($page) {
+        if (!is_object($page) || property_exists($page, 'error') || !is_array($page->value ?? null)) {
+            return false;
+        }
+        if (property_exists($page, '@odata.nextLink')) {
+            $next = $page->{'@odata.nextLink'};
+            if (!is_string($next) || !filter_var($next, FILTER_VALIDATE_URL)
+                || strpos($next, 'https://graph.microsoft.com/v1.0/') !== 0) {
+                return false;
+            }
+        }
+        foreach ($page->value as $row) {
+            if (!is_object($row) || !is_string($row->id ?? null) || trim($row->id) === '') {
+                return false;
+            }
+            if (isset($row->isCancelled) && !is_bool($row->isCancelled)) {
+                return false;
+            }
+            if (!empty($row->isCancelled)) {
+                continue;
+            }
+            foreach (array('start', 'end') as $field) {
+                $date = $row->{$field}->dateTime ?? null;
+                if (!is_string($date) || trim($date) === '' || strtotime($date) === false) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**

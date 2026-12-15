@@ -7,7 +7,7 @@ Release notes for PTA Tools, newest first. Earlier versions are on the [wiki cha
 ### Fixed
 
 - **A failed Outlook fetch no longer empties the calendar** ([#87](https://github.com/jaburges/PTATools/issues/87)). When Microsoft Graph timed out, calendar sync treated the result as an empty calendar. It trashed every synced event, permanently deleted their volunteer sign-up sheets and still reported 0 errors. Now every failure is recorded: transport errors such as cURL timeouts, error statuses, unreadable responses and a page failing partway through. On a failure the sync skips that calendar. Nothing is trashed, the sign-up sheet cleanup doesn't run, and the run counts as an error. The sync history, the **Sync now** message and the AI Connectors sync tool all name the calendar and the reason.
-- Calendar sync reads every page of a large calendar (`@odata.nextLink`), up to 2,000 events. If Graph has more than one sync reads, events are updated but none are removed.
+- Calendar sync reads every page of a large calendar (`@odata.nextLink`), up to 2,000 events. If Graph has more than one sync reads, the calendar is skipped without changes.
 - An event that failed to save during a sync was trashed as if Outlook had deleted it. It is now kept.
 - Trashed events that come back in Outlook are restored. When an event the sync trashed is listed again, its post is restored and updated instead of being left in the trash. Events an admin trashed by hand still stay in the trash.
 

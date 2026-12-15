@@ -78,6 +78,17 @@ foreach (array(
     'an empty body'      => '',
     'JSON without value' => '{"error":{"code":"x"}}',
     'value not a list'   => '{"value":"nope"}',
+    'empty object instead of array' => '{"value":{}}',
+    'object instead of rows' => '{"value":{"0":{"id":"a"}}}',
+    'null row' => '{"value":[null]}',
+    'missing ID' => '{"value":[{}]}',
+    'non-string ID' => '{"value":[{"id":23}]}',
+    'blank ID' => '{"value":[{"id":" "}]}',
+    'missing event dates' => '{"value":[{"id":"a"}]}',
+    'mixed error and list' => '{"value":[],"error":{}}',
+    'broken continuation' => '{"value":[],"@odata.nextLink":false}',
+    'blank continuation' => '{"value":[],"@odata.nextLink":""}',
+    'invalid continuation URL' => '{"value":[],"@odata.nextLink":"not-a-url"}',
 ) as $label => $body) {
     $api = fresh_api();
     WP_Shim::on_request('/calendarView', 200, $body);
@@ -90,6 +101,11 @@ foreach (array(
 }
 
 // Non-2xx.
+$api = fresh_api();
+WP_Shim::on_request('/calendarView', 206, '{"value":[]}');
+fetch($api);
+$t->check($api->get_last_fetch_error() !== null, 'HTTP partial content cannot authorize a prune');
+
 $api = fresh_api();
 WP_Shim::on_request('/calendarView', 404, '{"error":{"code":"ErrorItemNotFound"}}');
 fetch($api);
