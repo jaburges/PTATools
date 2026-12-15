@@ -3,7 +3,7 @@
 # Assemble and publish the production WordPress image.
 #
 # Pulls the wp-content export out of the migration blob container, overlays the
-# plugin from this repository, and pushes a multi-tagged image to GHCR.
+# plugin from this repository, and pushes a multi-tagged image to ACR.
 #
 # Usage:
 #   ./build.sh                 # tag from the plugin version, plus :latest
@@ -26,6 +26,7 @@ PLATFORM="linux/amd64"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 CONTEXT="$HERE/.context"
+source "$HERE/plugin-checks.sh"
 
 TAG=""
 PUSH=1
@@ -37,11 +38,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$TAG" ]]; then
-  TAG="$(grep -m1 -E '^ \* Version:' "$REPO_ROOT/Azure Plugin/azure-plugin.php" \
-         | sed -E 's/.*Version:[[:space:]]*//' | tr -d '[:space:]')"
-  [[ -n "$TAG" ]] || { echo "could not derive a tag from the plugin version" >&2; exit 1; }
-fi
+PTA_VERSION="$(plugin_version "$REPO_ROOT/Azure Plugin/azure-plugin.php")"
+[[ -n "$PTA_VERSION" ]] || { echo "could not read PTA Tools version" >&2; exit 1; }
+TAG="${TAG:-$PTA_VERSION}"
 
 echo "==> image  : $IMAGE:$TAG"
 echo "==> platform: $PLATFORM"
@@ -108,7 +107,7 @@ find "$CONTEXT/wp-content" \( -name '._*' -o -name '.DS_Store' \) -delete
 # that lands in the image.
 rm -rf "$CONTEXT/wp-content/plugins/Azure Plugin"
 
-echo "==> staging plugin $TAG from the repository"
+echo "==> staging plugin $PTA_VERSION from the repository"
 cp -R "$REPO_ROOT/Azure Plugin/." "$CONTEXT/azure-plugin/"
 find "$CONTEXT/azure-plugin" \( -name '._*' -o -name '.DS_Store' \) -delete
 # Git-ignored files in the plugin folder (a wiki clone, local debug logs) are
@@ -118,7 +117,7 @@ git -C "$REPO_ROOT" ls-files --others --ignored --exclude-standard --directory -
     rm -rf "$CONTEXT/azure-plugin/${ignored#Azure Plugin/}"
   done
 
-echo "==> ensuring required plugins (export is not trusted for Stripe / Redis / Roles)"
+echo "==> replacing required plugins with pinned WordPress.org releases"
 # The WordPress base image declares VOLUME /var/www/html, so Dockerfile RUN
 # installs into that path are discarded. Plugins must arrive via COPY.
 bash "$HERE/ensure-required-plugins.sh" \
@@ -127,6 +126,7 @@ bash "$HERE/ensure-required-plugins.sh" \
   "$CONTEXT/wp-content/object-cache.php"
 
 cp "$HERE/Dockerfile" "$HERE/php-opcache.ini" "$HERE/php-wordpress.ini" \
+   "$HERE/plugin-checks.sh" "$HERE/required-plugins.conf" \
    "$HERE/apache-wp.conf" "$HERE/healthz.php" "$CONTEXT/"
 cp -R "$HERE/mu-plugins" "$CONTEXT/mu-plugins"
 
@@ -166,10 +166,13 @@ else
 fi
 
 if [[ "$PUSH" -eq 1 ]]; then
-  echo "==> verifying required plugins survived in the published image"
   bash "$HERE/verify-image-plugins.sh" "$IMAGE:$TAG"
+else
+  bash "$HERE/verify-image-plugins.sh" --local "$IMAGE:$TAG"
 fi
 
 echo
 echo "done: $IMAGE:$TAG"
-[[ "$PUSH" -eq 1 ]] && echo "revision update: az containerapp update -g PTSAWebsite -n wilderptsa-wp --image $IMAGE:$TAG"
+if [[ "$PUSH" -eq 1 ]]; then
+  echo "revision update: az containerapp update -g PTSAWebsite -n wilderptsa-wp --image $IMAGE:$TAG"
+fi
