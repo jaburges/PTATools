@@ -216,7 +216,7 @@ if ($is_new || $edit_id):
                     </div>
                     <div class="series-row-dom" style="margin-top:8px;">
                         <label><?php esc_html_e('Day of the month', 'azure-plugin'); ?>
-                            <input type="number" name="day_of_month" min="1" max="28" style="width:70px;" value="<?php echo esc_attr($values['day_of_month']); ?>">
+                            <input type="number" name="day_of_month" min="1" max="28" style="width:70px;" value="<?php echo esc_attr(max(1, (int) $values['day_of_month'])); ?>">
                         </label>
                     </div>
                     <div class="series-row-nth" style="margin-top:8px;">

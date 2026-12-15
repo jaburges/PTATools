@@ -806,7 +806,7 @@ class Azure_Calendar_Sync_Engine {
             return '';
         }
         try {
-            $dt = new DateTime(preg_replace('/\.\d+/', '', $when));
+            $dt = new DateTime(preg_replace('/\.\d+/', '', $when), new DateTimeZone('UTC'));
             $dt->setTimezone(new DateTimeZone(azure_wp_timezone_string() ?: 'UTC'));
             return $master . '|' . $dt->format('Y-m-d');
         } catch (\Throwable $e) {

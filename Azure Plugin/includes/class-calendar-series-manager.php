@@ -499,7 +499,7 @@ class Azure_Calendar_Series_Manager {
             return '';
         }
         try {
-            $dt = new DateTime(preg_replace('/\.\d+/', '', $iso));
+            $dt = new DateTime(preg_replace('/\.\d+/', '', $iso), new DateTimeZone('UTC'));
             $dt->setTimezone(new DateTimeZone($tz ?: 'UTC'));
             return $dt->format('Y-m-d');
         } catch (\Throwable $e) {
@@ -509,7 +509,7 @@ class Azure_Calendar_Series_Manager {
 
     private static function local_time($iso, $tz) {
         try {
-            $dt = new DateTime(preg_replace('/\.\d+/', '', (string) $iso));
+            $dt = new DateTime(preg_replace('/\.\d+/', '', (string) $iso), new DateTimeZone('UTC'));
             $dt->setTimezone(new DateTimeZone($tz ?: 'UTC'));
             return $dt->format('H:i');
         } catch (\Throwable $e) {
