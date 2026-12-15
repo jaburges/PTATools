@@ -103,6 +103,8 @@ class Azure_AI_Connectors_Access {
             'coupons'        => __('Coupons: read and create', 'azure-plugin'),
             'stripe'         => __('Stripe: balance, payouts, fees, disputes (read only)', 'azure-plugin'),
             'calendar_sync'  => __('Calendar: sync from Outlook now', 'azure-plugin'),
+            'calendar_series'      => __('Calendar series: list, read and preview recurring series', 'azure-plugin'),
+            'calendar_series_edit' => __('Calendar series: create, change and delete (calendars with MCP control on)', 'azure-plugin'),
             self::ADMIN_GROUP => __('Site admin', 'azure-plugin'),
         );
     }
@@ -144,7 +146,7 @@ class Azure_AI_Connectors_Access {
         $names = function_exists('wp_roles') ? wp_roles()->get_names() : array();
         foreach ($names as $slug => $name) {
             $role = function_exists('get_role') ? get_role($slug) : null;
-            $staff = $role && ($role->has_cap('edit_posts') || $role->has_cap('manage_woocommerce'));
+            $staff = $role && ($role->has_cap('edit_posts') || $role->has_cap('manage_woocommerce') || $role->has_cap('pta_manage_calendar_series'));
             if ($slug !== self::ADMIN_ROLE && ($staff || isset(self::DEFAULTS[$slug]))) {
                 $out[$slug] = $name;
             }

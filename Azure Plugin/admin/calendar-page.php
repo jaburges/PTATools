@@ -16,20 +16,12 @@ $calendar_mailboxes = class_exists('Azure_Calendar_Connections')
 $calendar_mailbox_email = $calendar_mailboxes[0] ?? '';
 $calendar_authenticated = false;
 
-// Check authentication status for the user
-if (!empty($calendar_user_email) && class_exists('Azure_Calendar_Auth')) {
-    try {
-    $auth = new Azure_Calendar_Auth();
-        $calendar_authenticated = $auth->has_valid_user_token($calendar_user_email);
-    } catch (Exception $e) {
-        // Silently handle error
-        $calendar_authenticated = false;
-    }
-}
+// Calendar reads use the one shared sign-in (Calendar → Series).
+$calendar_authenticated = class_exists('Azure_Calendar_Series_Auth') && Azure_Calendar_Series_Auth::is_ready();
 
 // Get calendars from every configured shared mailbox if authenticated
 $mailbox_calendars = array();
-if ($calendar_authenticated && !empty($calendar_user_email) && !empty($calendar_mailboxes) && class_exists('Azure_Calendar_GraphAPI')) {
+if ($calendar_authenticated && !empty($calendar_mailboxes) && class_exists('Azure_Calendar_GraphAPI')) {
     try {
         $graph_api = new Azure_Calendar_GraphAPI();
         $mailbox_calendars = $graph_api->get_all_mailbox_calendars($calendar_user_email, $calendar_mailboxes);
@@ -78,10 +70,11 @@ $show_auth_success = isset($_GET['auth']) && $_GET['auth'] === 'success';
         <?php if (!$calendar_authenticated): ?>
         <div class="notice notice-warning inline" style="margin-bottom:16px;">
             <p>
-                <strong>Calendar sign-in required.</strong>
-                Connect your M365 account and shared mailbox on the
-                <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-system&tab=config')); ?>">System &rsaquo; Config</a>
-                tab before managing calendar embeds here.
+                <strong><?php esc_html_e('Microsoft sign-in required.', 'azure-plugin'); ?></strong>
+                <?php esc_html_e('Embeds, sync and series use one shared sign-in. An administrator connects it on', 'azure-plugin'); ?>
+                <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=series')); ?>"><?php esc_html_e('Calendar › Series', 'azure-plugin'); ?></a>.
+                <?php esc_html_e('Shared mailboxes are listed on', 'azure-plugin'); ?>
+                <a href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-system&tab=config')); ?>"><?php esc_html_e('System › Config', 'azure-plugin'); ?></a>.
             </p>
         </div>
         <?php endif; ?>

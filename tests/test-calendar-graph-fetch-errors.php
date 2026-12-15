@@ -48,6 +48,8 @@ function fresh_api() {
     $GLOBALS['pta_test_filters'] = array('azure_calendar_graph_retry_delay' => 0);
     $api = new Azure_Calendar_GraphAPI();
     write_private($api, 'auth', new Graph_Fetch_Test_Auth());
+    // Calendar reads take their token from the one shared sign-in.
+    write_private($api, 'token_provider', function () { return 'shared-token'; });
     return $api;
 }
 
@@ -200,5 +202,18 @@ fetch($api);
 $t->check($api->get_last_fetch_error() !== null, 'no calendar auth is a fetch error');
 
 $t->check(fetch(fresh_api()) === array(), 'a fresh fetch with no stub fails closed');
+
+// The token comes from the shared sign-in, never the old per-user one.
+$api = fresh_api();
+WP_Shim::on_request('/calendarView?', 200, array('value' => array(graph_event('a'))));
+fetch($api);
+$t->equals('Bearer shared-token', WP_Shim::$http_calls[0]['args']['headers']['Authorization'] ?? '', 'calendar reads use the shared sign-in token');
+
+$api = fresh_api();
+write_private($api, 'token_provider', function () { return new WP_Error('delegated_reconnect', 'The Microsoft sign-in for the Calendar module has expired or was revoked.'); });
+$events = fetch($api);
+$t->equals(array(), $events, 'with the shared sign-in revoked, nothing is fetched');
+$t->check(strpos((string) $api->get_last_fetch_error(), 'expired or was revoked') !== false, 'and it is a fetch error (so the sync never prunes)', (string) $api->get_last_fetch_error());
+$t->equals(0, count(WP_Shim::$http_calls), 'and Graph is not called without a token');
 
 exit($t->finish() === 0 ? 0 : 1);

@@ -30,15 +30,8 @@ $calendar_mailboxes    = class_exists('Azure_Calendar_Connections')
     ? Azure_Calendar_Connections::mailboxes()
     : array_filter(array((string) ($settings['calendar_embed_mailbox_email'] ?? '')));
 $calendar_mailbox      = $calendar_mailboxes[0] ?? '';
-$calendar_authenticated = false;
-if (!empty($calendar_user_email) && class_exists('Azure_Calendar_Auth')) {
-    try {
-        $auth_check = new Azure_Calendar_Auth();
-        $calendar_authenticated = (bool) $auth_check->has_valid_user_token($calendar_user_email);
-    } catch (\Throwable $e) {
-        $calendar_authenticated = false;
-    }
-}
+// Sync reads through the one shared sign-in (Calendar → Series).
+$calendar_authenticated = class_exists('Azure_Calendar_Series_Auth') && Azure_Calendar_Series_Auth::is_ready() && !empty($calendar_mailboxes);
 
 $mapping_manager  = class_exists('Azure_Calendar_Mapping_Manager') ? new Azure_Calendar_Mapping_Manager() : null;
 $calendar_mappings = $mapping_manager ? $mapping_manager->get_all_mappings() : array();
@@ -168,10 +161,13 @@ $frequency_labels = array(
     <?php if (!$calendar_authenticated): ?>
         <div class="notice notice-warning inline" style="padding:14px 16px;">
             <p>
-                <strong><?php esc_html_e('Calendar sign-in required.', 'azure-plugin'); ?></strong><br>
-                <?php esc_html_e('Calendar Sync needs an authenticated M365 account and at least one shared mailbox configured on the Config tab.', 'azure-plugin'); ?>
-                <a class="button button-primary" style="margin-left:8px;" href="<?php echo esc_url($config_url); ?>">
-                    <?php esc_html_e('Open Calendar Config', 'azure-plugin'); ?>
+                <strong><?php esc_html_e('Microsoft sign-in required.', 'azure-plugin'); ?></strong><br>
+                <?php esc_html_e('Calendar Sync reads through the one shared Microsoft sign-in (connected by an administrator on Calendar → Series) and needs at least one shared mailbox on the Config tab. Scheduled syncs are paused until both are in place; nothing is deleted meanwhile.', 'azure-plugin'); ?>
+                <a class="button button-primary" style="margin-left:8px;" href="<?php echo esc_url(admin_url('admin.php?page=azure-plugin-calendar&tab=series')); ?>">
+                    <?php esc_html_e('Open Calendar → Series', 'azure-plugin'); ?>
+                </a>
+                <a class="button" style="margin-left:4px;" href="<?php echo esc_url($config_url); ?>">
+                    <?php esc_html_e('Shared mailboxes', 'azure-plugin'); ?>
                 </a>
             </p>
         </div>
@@ -186,6 +182,12 @@ $frequency_labels = array(
         <p class="description">
             <?php esc_html_e('Each row maps one Outlook calendar to one or more event categories. Events pulled from that calendar are tagged with the chosen category.', 'azure-plugin'); ?>
         </p>
+        <p class="description">
+            <?php esc_html_e('Allow MCP control (administrators only, off by default) lets AI assistants connected through PTA Tools MCP create and change recurring series on that calendar. With it off they can still list and preview. People on the Calendar → Series tab are not affected.', 'azure-plugin'); ?>
+        </p>
+        <?php if (isset($_GET['mcp_saved'])): ?>
+            <div class="notice notice-success inline"><p><?php echo $_GET['mcp_saved'] === 'on' ? esc_html__('MCP control turned on for that calendar.', 'azure-plugin') : esc_html__('MCP control turned off for that calendar.', 'azure-plugin'); ?></p></div>
+        <?php endif; ?>
 
         <div class="calendar-mappings-actions" style="display:flex; gap:8px; flex-wrap:wrap; margin:12px 0;">
             <button type="button" class="button button-primary" id="add-calendar-mapping" <?php disabled(!$calendar_authenticated); ?>>
@@ -219,6 +221,7 @@ $frequency_labels = array(
                         <th><?php esc_html_e('PTA Category', 'azure-plugin'); ?></th>
                         <th style="width:180px;"><?php esc_html_e('Schedule', 'azure-plugin'); ?></th>
                         <th style="width:160px;"><?php esc_html_e('Last Sync', 'azure-plugin'); ?></th>
+                        <th style="width:150px;" title="<?php esc_attr_e('Let AI assistants (PTA Tools MCP) create and change recurring series on this calendar. Off by default. The Series tab is not affected.', 'azure-plugin'); ?>"><?php esc_html_e('Allow MCP control', 'azure-plugin'); ?></th>
                         <th style="width:160px;"><?php esc_html_e('Actions', 'azure-plugin'); ?></th>
                     </tr>
                 </thead>
@@ -306,6 +309,24 @@ $frequency_labels = array(
                                 <?php endif; ?>
                             </td>
                             <td>
+                                <?php $mcp_on = Azure_Calendar_Mapping_Manager::mcp_allowed((int) $mapping->id); ?>
+                                <?php if (current_user_can('manage_options')): ?>
+                                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" class="mapping-mcp-form" style="margin:0;">
+                                        <input type="hidden" name="action" value="azure_calendar_mapping_mcp">
+                                        <input type="hidden" name="mapping_id" value="<?php echo esc_attr($mapping->id); ?>">
+                                        <input type="hidden" name="allowed" value="<?php echo $mcp_on ? '0' : '1'; ?>">
+                                        <?php wp_nonce_field('azure_calendar_mapping_mcp_' . (int) $mapping->id); ?>
+                                        <label class="switch" title="<?php echo esc_attr($mcp_on ? __('On: AI assistants may change series here. Click to turn off.', 'azure-plugin') : __('Off: AI assistants can only read and preview series here. Click to turn on.', 'azure-plugin')); ?>">
+                                            <input type="checkbox" class="mapping-mcp-toggle" <?php checked($mcp_on); ?> onchange="this.form.submit()">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span style="font-size:12px;color:#646970;"><?php echo $mcp_on ? esc_html__('On', 'azure-plugin') : esc_html__('Off', 'azure-plugin'); ?></span>
+                                    </form>
+                                <?php else: ?>
+                                    <?php echo $mcp_on ? esc_html__('On', 'azure-plugin') : esc_html__('Off', 'azure-plugin'); ?>
+                                <?php endif; ?>
+                            </td>
+                            <td>
                                 <button type="button"
                                         class="button button-small edit-mapping"
                                         data-mapping-id="<?php echo esc_attr($mapping->id); ?>">
@@ -321,6 +342,36 @@ $frequency_labels = array(
                     <?php endforeach; ?>
                 </tbody>
             </table>
+        <?php endif; ?>
+    </div>
+
+    <!-- School district calendar -->
+    <div class="azure-card" id="district-calendar">
+        <h2 style="display:flex;align-items:center;gap:8px;">
+            <span class="dashicons dashicons-welcome-learn-more"></span>
+            <?php esc_html_e('School district calendar', 'azure-plugin'); ?>
+        </h2>
+        <?php
+        $district_notice = class_exists('Azure_Calendar_Series_Admin') ? Azure_Calendar_Series_Admin::take_notice() : null;
+        $district_url = class_exists('Azure_Calendar_District_Feed') ? Azure_Calendar_District_Feed::url() : '';
+        ?>
+        <?php if ($district_notice): ?>
+            <div class="notice notice-<?php echo esc_attr($district_notice['type'] === 'error' ? 'error' : ($district_notice['type'] === 'warning' ? 'warning' : 'success')); ?> inline"><p><?php echo esc_html($district_notice['message']); ?></p></div>
+        <?php endif; ?>
+        <p class="description">
+            <?php esc_html_e('Optional. The ICS (iCalendar) address of your school district\'s calendar. Series previews then suggest its all-day events (no-school days, breaks, conferences) as dates to exclude, labelled "District calendar". It is read on the server, cached for six hours, and if it cannot be read the preview still works and shows a warning.', 'azure-plugin'); ?>
+        </p>
+        <?php if (current_user_can('manage_options')): ?>
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input type="hidden" name="action" value="azure_calendar_district_url">
+                <?php wp_nonce_field('azure_calendar_district_url'); ?>
+                <label for="district-url" class="screen-reader-text"><?php esc_html_e('District calendar URL', 'azure-plugin'); ?></label>
+                <input type="url" id="district-url" name="district_url" class="large-text" style="max-width:560px;" value="<?php echo esc_attr($district_url); ?>" placeholder="https://www.example-district.org/calendar.ics">
+                <button type="submit" class="button button-primary"><?php esc_html_e('Save', 'azure-plugin'); ?></button>
+            </form>
+            <p class="description"><?php esc_html_e('http://, https:// or webcal:// links. Leave blank to turn it off.', 'azure-plugin'); ?></p>
+        <?php else: ?>
+            <p><?php echo $district_url !== '' ? esc_html($district_url) : esc_html__('Not set.', 'azure-plugin'); ?></p>
         <?php endif; ?>
     </div>
 

@@ -10,7 +10,7 @@
  */
 
 /**
- * Fake mailbox. Weekly patterns only, which is all the scenarios use.
+ * Fake mailbox: weekly, absoluteMonthly and relativeMonthly patterns.
  */
 class Fake_Exchange {
     public $masters = array();
@@ -81,6 +81,22 @@ class Fake_Exchange {
         $e = $this->masters[$mid]['event'];
         $p = $e['recurrence']['pattern'];
         $r = $e['recurrence']['range'];
+        if ($p['type'] !== 'weekly') {
+            $out = array();
+            $month = new DateTime(substr($r['startDate'], 0, 7) . '-01');
+            while ($month->format('Y-m-d') <= $r['endDate']) {
+                if ($p['type'] === 'absoluteMonthly') {
+                    $day = $month->format('Y-m-') . sprintf('%02d', $p['dayOfMonth']);
+                } else {
+                    $day = (new DateTime($p['index'] . ' ' . $p['daysOfWeek'][0] . ' of ' . $month->format('F Y')))->format('Y-m-d');
+                }
+                if ($day >= $r['startDate'] && $day <= $r['endDate']) {
+                    $out[] = $day;
+                }
+                $month->modify('+' . (int) $p['interval'] . ' months');
+            }
+            return $out;
+        }
         $days = array_flip($p['daysOfWeek']);
         $names = array('sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday');
         $out = array();

@@ -78,11 +78,12 @@ $t->equals('graph_unavailable', $err->get_error_code(), 'throttling is reported 
 
 // Only administrators reach the series screens and handlers.
 $admin = file_get_contents(AZURE_PLUGIN_PATH . 'includes/class-calendar-series-admin.php');
-$t->check(strpos($admin, "if (!current_user_can('manage_options'))") !== false, 'the handler guard requires manage_options');
-$t->equals(substr_count($admin, 'public function handle_') - 1, substr_count($admin, '$this->require_admin();'), 'every handler except the signed-out OAuth landing calls the guard');
+$t->check(strpos($admin, 'if (!Azure_Calendar_Series_Roles::can_administer())') !== false, 'the admin guard requires an administrator');
+$t->check(strpos($admin, 'if (!Azure_Calendar_Series_Roles::can_manage())') !== false, 'the series guard requires the Event Manager capability or an administrator');
+$t->equals(substr_count($admin, 'public function handle_') - 1, substr_count($admin, '$this->require_admin();') + substr_count($admin, '$this->require_manager();'), 'every handler except the signed-out OAuth landing calls a guard');
 $t->check(substr_count($admin, 'check_admin_referer(') >= 4, 'every form handler checks its nonce');
 $page = file_get_contents(AZURE_PLUGIN_PATH . 'admin/calendar-series-page.php');
-$t->check(strpos($page, "if (!current_user_can('manage_options'))") !== false, 'the Series tab requires manage_options');
+$t->check(strpos($page, "!Azure_Calendar_Series_Roles::can_manage()") !== false, 'the Series tab requires the Event Manager capability or an administrator');
 $t->check(substr_count($page, 'wp_nonce_field(') >= 4, 'every form on the page carries a nonce');
 
 exit($t->finish() === 0 ? 0 : 1);

@@ -84,7 +84,9 @@ class Azure_Calendar_Sync_Engine {
         $user_email    = class_exists('Azure_Calendar_Connections') ? Azure_Calendar_Connections::user_email() : '';
         $mailbox_email = class_exists('Azure_Calendar_Connections') ? Azure_Calendar_Connections::primary_mailbox() : '';
 
-        if (empty($user_email) || empty($mailbox_email)) {
+        // The account comes from the shared sign-in (Calendar → Series);
+        // only the mailbox has to be configured.
+        if (empty($mailbox_email)) {
             Azure_Logger::warning('Calendar Sync Engine: Scheduled sync skipped, mailbox not configured', 'Calendar');
             return;
         }
@@ -135,7 +137,9 @@ class Azure_Calendar_Sync_Engine {
         $mailbox_email = class_exists('Azure_Calendar_Connections')
             ? Azure_Calendar_Connections::mailbox_for_mapping($mapping)
             : '';
-        if (empty($user_email) || empty($mailbox_email)) {
+        // The account comes from the shared sign-in (Calendar → Series);
+        // only the mailbox has to be configured.
+        if (empty($mailbox_email)) {
             Azure_Logger::warning("Calendar Sync Engine: scheduled mapping {$mapping_id} skipped, mailbox not configured", 'Calendar');
             return;
         }

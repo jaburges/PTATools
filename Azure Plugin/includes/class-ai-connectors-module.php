@@ -84,9 +84,11 @@ class Azure_AI_Connectors_Module {
     }
 
     public static function load() {
-        foreach (array('policy', 'access', 'registry', 'tokens', 'audit', 'mcp', 'oauth', 'tools', 'report-tools', 'store-tools', 'catalog-tools', 'stripe-tools', 'media-tools', 'newsletter-tools', 'volunteer-tools', 'skill', 'brand-guide') as $part) {
+        foreach (array('policy', 'access', 'registry', 'tokens', 'audit', 'mcp', 'oauth', 'tools', 'report-tools', 'store-tools', 'catalog-tools', 'stripe-tools', 'media-tools', 'newsletter-tools', 'volunteer-tools', 'series-tools', 'skill', 'brand-guide') as $part) {
             require_once __DIR__ . '/class-ai-connectors-' . $part . '.php';
         }
+        require_once __DIR__ . '/class-calendar-series-roles.php';
+        add_filter('pta_ai_connectors_can_connect', array('Azure_Calendar_Series_Roles', 'filter_can_connect'), 10, 2);
         Azure_AI_Connectors_Access::seed_newsletter_capabilities();
     }
 

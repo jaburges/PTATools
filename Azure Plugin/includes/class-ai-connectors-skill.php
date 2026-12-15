@@ -100,6 +100,10 @@ class Azure_AI_Connectors_Skill {
             $md[] = '';
             $md[] = Azure_AI_Connectors_MCP::VOLUNTEER_INSTRUCTIONS;
         }
+        if (Azure_AI_Connectors_Series_Tools::calendar_enabled()) {
+            $md[] = '';
+            $md[] = Azure_AI_Connectors_MCP::CALENDAR_SERIES_INSTRUCTIONS;
+        }
         $md[] = '';
         $md[] = '## Connect your assistant';
         $md[] = '';

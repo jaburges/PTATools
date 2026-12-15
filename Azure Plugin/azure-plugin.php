@@ -4,7 +4,7 @@
  * Plugin URI: https://github.com/jaburges/PTATools
  * Update URI: https://github.com/jaburges/PTATools/
  * Description: Microsoft 365 integration for WordPress — SSO with Entra ID claims mapping, automated backup to Azure Blob Storage, Outlook calendar embedding with shared mailbox support, native PTA event calendar (pta_event CPT), email via Microsoft Graph API, PTA role management with O365 Groups sync, WooCommerce class products with event scheduling, Auction module, Newsletter module, and OneDrive media integration.
- * Version: 3.147.220
+ * Version: 3.147.221
  * Author: Jamie Burgess
  * License: GPL v2 or later
  * Text Domain: azure-plugin
@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
 // Define plugin constants
 define('AZURE_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AZURE_PLUGIN_PATH', plugin_dir_path(__FILE__));
-define('AZURE_PLUGIN_VERSION', '3.147.220');
+define('AZURE_PLUGIN_VERSION', '3.147.221');
 
 require_once AZURE_PLUGIN_PATH . 'includes/class-private-storage.php';
 
@@ -682,6 +682,7 @@ class AzurePlugin {
                     // early when it does.
                     $this->sync_azuread_role();
                     $this->migrate_sso_default_role();
+                    $this->ensure_event_manager_role();
 
                     // v3.147.6: Multiple Roles is baked into the container
                     // image. wp-admin installs vanish on the next revision,
@@ -1246,6 +1247,8 @@ class AzurePlugin {
                     'class-calendar-sync-ajax.php',
                     'class-token-crypto.php',
                     'class-calendar-series-auth.php',
+                    'class-calendar-series-roles.php',
+                    'class-calendar-district-feed.php',
                     'class-calendar-series-graph.php',
                     'class-calendar-series-manager.php',
                     'class-calendar-series-admin.php',
@@ -2248,6 +2251,21 @@ class AzurePlugin {
      */
     private function create_azuread_role() {
         $this->sync_azuread_role();
+        $this->ensure_event_manager_role();
+    }
+
+    /**
+     * Event Manager role (calendar series without full admin). Idempotent:
+     * leaves an existing role and any capability an admin removed alone.
+     */
+    private function ensure_event_manager_role() {
+        $file = AZURE_PLUGIN_PATH . 'includes/class-calendar-series-roles.php';
+        if (!class_exists('Azure_Calendar_Series_Roles') && file_exists($file)) {
+            require_once $file;
+        }
+        if (class_exists('Azure_Calendar_Series_Roles')) {
+            Azure_Calendar_Series_Roles::ensure();
+        }
     }
 
     /**

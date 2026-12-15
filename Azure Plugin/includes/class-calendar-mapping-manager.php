@@ -20,6 +20,9 @@ if (!defined('ABSPATH')) {
 
 class Azure_Calendar_Mapping_Manager {
 
+    /** Mapping ids whose calendar AI assistants may write series to. Absent means off. */
+    const MCP_CONTROL_OPTION = 'azure_calendar_mcp_control';
+
     /** @var string|null Fully-qualified table name. */
     private $table_name;
 
@@ -237,6 +240,7 @@ class Azure_Calendar_Mapping_Manager {
         if (!$this->table_name) return false;
 
         $this->unschedule_mapping_sync((int) $mapping_id);
+        self::set_mcp_allowed((int) $mapping_id, false);
 
         $result = $wpdb->delete($this->table_name, array('id' => (int) $mapping_id), array('%d'));
         if ($result) {
@@ -245,6 +249,27 @@ class Azure_Calendar_Mapping_Manager {
         }
         Azure_Logger::error("Calendar Mapping Manager: delete failed for {$mapping_id}", 'Calendar');
         return false;
+    }
+
+    /**
+     * "Allow MCP control" for one mapped calendar. Off unless an
+     * administrator turned it on; it only gates the series MCP tools, not
+     * the Series tab.
+     */
+    public static function mcp_allowed($mapping_id) {
+        $ids = array_map('intval', (array) get_option(self::MCP_CONTROL_OPTION, array()));
+        return in_array((int) $mapping_id, $ids, true);
+    }
+
+    public static function set_mcp_allowed($mapping_id, $allowed) {
+        $mapping_id = (int) $mapping_id;
+        $ids = array_values(array_unique(array_map('intval', (array) get_option(self::MCP_CONTROL_OPTION, array()))));
+        $ids = array_values(array_diff($ids, array($mapping_id)));
+        if ($allowed && $mapping_id > 0) {
+            $ids[] = $mapping_id;
+        }
+        update_option(self::MCP_CONTROL_OPTION, $ids, false);
+        return true;
     }
 
     /**

@@ -41,11 +41,12 @@ class Azure_AI_Connectors_Audit {
         $args = $entry['args'] ?? array();
         $tool = (string) ($entry['tool'] ?? '');
         $newsletter = strpos($tool, 'nl_') === 0;
-        if ($newsletter || strpos($tool, 'vol_') === 0) {
+        $series = strpos($tool, 'cal_') === 0;
+        if ($newsletter || $series || strpos($tool, 'vol_') === 0) {
             // Store only identifiers, retaining the full order even beyond
             // the generic summary's 20-item cutoff. Never include draft copy
             // or anything that could name a volunteer.
-            $summary = wp_json_encode($newsletter ? self::newsletter_ids($args) : self::volunteer_args($args));
+            $summary = wp_json_encode($newsletter ? self::newsletter_ids($args) : ($series ? self::series_args($args) : self::volunteer_args($args)));
             if (in_array($entry['status'] ?? '', array(self::STATUS_INVALID, self::STATUS_ERROR), true)) {
                 // Validation and callback error messages can echo user input.
                 $entry['message'] = '';
@@ -95,6 +96,50 @@ class Azure_AI_Connectors_Audit {
      * fields. Titles, descriptions and search text are free text that can
      * name a person, so their values are never kept.
      */
+    /**
+     * Calendar series tools: ids, enums, dates, how many dates were sent and
+     * the names of changed fields; never titles, descriptions or locations.
+     */
+    private static function series_args($args) {
+        $out = array();
+        if (!is_array($args)) {
+            return $out;
+        }
+        foreach (array('id', 'mapping_id', 'interval', 'day_of_month') as $key) {
+            if (isset($args[$key]) && is_numeric($args[$key])) {
+                $out[$key] = (int) $args[$key];
+            }
+        }
+        foreach (array('pattern_type', 'week_index', 'timezone') as $key) {
+            if (isset($args[$key]) && is_string($args[$key]) && preg_match('~^[A-Za-z_/]{1,40}$~', $args[$key])) {
+                $out[$key] = $args[$key];
+            }
+        }
+        foreach (array('start_date', 'end_date') as $key) {
+            if (isset($args[$key]) && is_string($args[$key]) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $args[$key])) {
+                $out[$key] = $args[$key];
+            }
+        }
+        foreach (array('excluded_dates', 'add_excluded_dates') as $key) {
+            if (isset($args[$key]) && is_array($args[$key])) {
+                $out[$key] = count($args[$key]);
+            }
+        }
+        foreach (array('confirm', 'restore_outlook_deleted') as $key) {
+            if (isset($args[$key]) && is_bool($args[$key])) {
+                $out[$key] = $args[$key];
+            }
+        }
+        if (isset($args['exclusion_sources']) && is_array($args['exclusion_sources'])) {
+            $out['exclusion_sources'] = array_values(array_intersect(array('calendar', 'federal_holidays', 'district'), $args['exclusion_sources']));
+        }
+        $fields = array_intersect(array_keys($args), array('title', 'description', 'category', 'location', 'days_of_week', 'start_time', 'end_time', 'volunteer_sheet'));
+        if ($fields) {
+            $out['fields'] = array_values($fields);
+        }
+        return $out;
+    }
+
     private static function volunteer_args($args) {
         $out = array();
         if (!is_array($args)) {

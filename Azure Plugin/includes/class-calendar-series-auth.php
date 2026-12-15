@@ -75,6 +75,33 @@ class Azure_Calendar_Series_Auth {
     }
 
     /**
+     * Whether calendar calls can get a token: app-only mode, or a connected
+     * (not revoked) delegated sign-in. Cheap; makes no network call.
+     */
+    public static function is_ready() {
+        return self::mode() === 'app' || self::connection()['status'] === 'connected';
+    }
+
+    /**
+     * Access token for any calendar call, from the one shared sign-in:
+     * the connected account (delegated, default) or the app-only token.
+     * Calendar sync, calendar discovery, embeds and series all use this.
+     *
+     * @return string|WP_Error
+     */
+    public static function graph_token() {
+        if (self::mode() === 'app') {
+            if (!class_exists('Azure_Calendar_Auth')) {
+                return new WP_Error('app_token', 'Calendar authentication is not available.');
+            }
+            $auth = new Azure_Calendar_Auth();
+            $token = $auth->get_app_access_token();
+            return $token ? (string) $token : new WP_Error('app_token', 'No app-only token: ' . (string) $auth->get_last_app_token_error());
+        }
+        return (new self())->get_series_token();
+    }
+
+    /**
      * The redirect URI to register on the Entra app (Web platform).
      */
     public static function redirect_uri() {
@@ -194,7 +221,7 @@ class Azure_Calendar_Series_Auth {
     public function get_series_token() {
         $conn = get_option(self::OPTION, array());
         if (!is_array($conn) || empty($conn['status'])) {
-            return new WP_Error('delegated_not_connected', 'No Microsoft account is connected for calendar series. Click Connect on PTA Tools → Calendar → Series.');
+            return new WP_Error('delegated_not_connected', 'No Microsoft account is connected for the Calendar module (sync and series). An administrator clicks Connect on PTA Tools → Calendar → Series.');
         }
         if ($conn['status'] !== 'connected') {
             return new WP_Error('delegated_reconnect', self::reconnect_message($conn));
@@ -351,7 +378,7 @@ class Azure_Calendar_Series_Auth {
     private static function reconnect_message(array $conn) {
         $who = (string) ($conn['account'] ?? '');
         return sprintf(
-            'The Microsoft sign-in for calendar series%s has expired or was revoked%s. Click Reconnect on PTA Tools → Calendar → Series.',
+            'The Microsoft sign-in for the Calendar module%s has expired or was revoked%s. Calendar sync and series are paused until an administrator clicks Reconnect on PTA Tools → Calendar → Series.',
             $who !== '' ? " ({$who})" : '',
             !empty($conn['last_error']) ? ' (' . $conn['last_error'] . ')' : ''
         );
