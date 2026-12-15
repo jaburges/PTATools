@@ -65,7 +65,8 @@ class Azure_Admin {
             add_action('wp_ajax_azure_calendar_embed_revoke', array($this, 'ajax_calendar_embed_revoke'));
             add_action('wp_ajax_azure_toggle_calendar_embed', array($this, 'ajax_toggle_calendar_embed'));
             add_action('wp_ajax_azure_save_calendar_timezone', array($this, 'ajax_save_calendar_timezone'));
-            add_action('wp_ajax_azure_calendar_get_events', array($this, 'ajax_calendar_get_events'));
+            // The generic Graph events action is an independent admin-only endpoint.
+            add_action('wp_ajax_azure_calendar_embed_preview', array($this, 'ajax_calendar_get_events'));
             
             
             // OneDrive Media AJAX handlers
@@ -578,26 +579,22 @@ class Azure_Admin {
                 break;
             case 'azure-plugin-calendar':
                 wp_enqueue_style('azure-calendar-frontend', AZURE_PLUGIN_URL . 'css/calendar-frontend.css', array(), $cache_version);
-                // Calendar Sync tab interactions (mapping CRUD, Sync
-                // Now, history). The script is small and idempotent so
-                // we enqueue it for the whole Calendar page rather
-                // than gating on the active tab.
-                wp_enqueue_script(
-                    'azure-calendar-sync-admin',
-                    AZURE_PLUGIN_URL . 'js/calendar-sync-admin.js',
-                    array('jquery'),
-                    $cache_version,
-                    true
-                );
-                wp_localize_script('azure-calendar-sync-admin', 'azureCalendarSync', array(
-                    'ajaxUrl' => admin_url('admin-ajax.php'),
-                    'nonce'   => wp_create_nonce('azure_plugin_nonce'),
-                ));
+                if (current_user_can('manage_options') && ($current_tab === 'sync'
+                    || ($current_tab === 'settings' && ($_GET['section'] ?? '') === 'sync'))) {
+                    wp_enqueue_script('azure-calendar-sync-admin', AZURE_PLUGIN_URL . 'js/calendar-sync-admin.js',
+                        array('jquery'), $cache_version, true);
+                    wp_localize_script('azure-calendar-sync-admin', 'azureCalendarSync', array(
+                        'ajaxUrl' => admin_url('admin-ajax.php'),
+                        'nonce'   => wp_create_nonce('azure_plugin_nonce'),
+                    ));
+                }
                 $poster_defaults = $current_tab === 'settings' && ($_GET['section'] ?? '') === 'printed'
                     && current_user_can('manage_options');
                 if (($current_tab === 'printed' || $poster_defaults) && class_exists('Azure_Printed_Calendar')
                     && Azure_Printed_Calendar::can_print()) {
-                    wp_enqueue_media();
+                    if ($poster_defaults) {
+                        wp_enqueue_media();
+                    }
                     wp_enqueue_script('azure-printed-calendar-admin', AZURE_PLUGIN_URL . 'js/printed-calendar-admin.js', array('jquery'), $cache_version, true);
                     $printed_settings = array();
                     foreach (array_keys(Azure_Printed_Calendar::calendars()) as $calendar_id) {
@@ -614,7 +611,7 @@ class Azure_Admin {
                         'action'     => Azure_Printed_Calendar::ACTION,
                         'posterNonce'=> wp_create_nonce(Azure_Printed_Calendar::ACTION),
                         'saveAction' => Azure_Printed_Calendar::SAVE_ACTION,
-                        'saveNonce'  => wp_create_nonce(Azure_Printed_Calendar::SAVE_ACTION),
+                        'saveNonce'  => $poster_defaults ? wp_create_nonce(Azure_Printed_Calendar::SAVE_ACTION) : '',
                         'settings'   => $printed_settings,
                         'papers'     => Azure_Printed_Calendar::PAPERS,
                         'strings'    => array(
@@ -679,6 +676,12 @@ class Azure_Admin {
         $current_page = $_GET['page'] ?? 'azure-plugin';
         if ($current_page === 'azure-plugin-organization') {
             $current_page = 'azure-plugin';
+        }
+        if ($current_page === 'azure-plugin-emails') {
+            if (($_GET['tab'] ?? '') !== 'settings') {
+                wp_die('Invalid email settings page.', 400);
+            }
+            $current_page = 'azure-plugin-email';
         }
         
         // Start with current settings to preserve existing values
@@ -938,7 +941,7 @@ class Azure_Admin {
     }
     
     private function save_email_settings(&$settings) {
-        if (!Azure_Settings::get_setting('use_common_credentials')) {
+        if (!Azure_Settings::get_setting('use_common_credentials', true)) {
             $settings['email_client_id'] = sanitize_text_field($_POST['email_client_id'] ?? '');
             $settings['email_client_secret'] = sanitize_text_field($_POST['email_client_secret'] ?? '');
             $settings['email_tenant_id'] = sanitize_text_field($_POST['email_tenant_id'] ?? 'common');
@@ -948,15 +951,8 @@ class Azure_Admin {
         $settings['email_send_as_alias'] = sanitize_text_field($_POST['email_send_as_alias'] ?? '');
         $settings['email_override_wp_mail'] = isset($_POST['email_override_wp_mail']);
         
-        // HVE settings
-        $settings['email_hve_smtp_server'] = sanitize_text_field($_POST['email_hve_smtp_server'] ?? 'smtp-hve.office365.com');
-        $settings['email_hve_smtp_port'] = intval($_POST['email_hve_smtp_port'] ?? 587);
-        $settings['email_hve_username'] = sanitize_text_field($_POST['email_hve_username'] ?? '');
-        $settings['email_hve_password'] = sanitize_text_field($_POST['email_hve_password'] ?? '');
-        $settings['email_hve_from_email'] = sanitize_email($_POST['email_hve_from_email'] ?? '');
-        $settings['email_hve_encryption'] = sanitize_text_field($_POST['email_hve_encryption'] ?? 'tls');
-        
-        // ACS settings
+        // The form no longer edits HVE; preserve any legacy configuration.
+        $settings['email_acs_override_wp_mail'] = isset($_POST['email_acs_override_wp_mail']);
         $settings['email_acs_connection_string'] = sanitize_text_field($_POST['email_acs_connection_string'] ?? '');
         $settings['email_acs_endpoint'] = sanitize_url($_POST['email_acs_endpoint'] ?? '');
         $settings['email_acs_access_key'] = sanitize_text_field($_POST['email_acs_access_key'] ?? '');
@@ -1403,12 +1399,7 @@ class Azure_Admin {
      * Role Editor: return the capabilities array for a given role.
      */
     public function ajax_get_role_caps() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        if (empty($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        $this->role_crud_unauthorized_response();
 
         $role_slug = isset($_POST['role']) ? sanitize_key($_POST['role']) : '';
         if (empty($role_slug)) {
@@ -1440,12 +1431,7 @@ class Azure_Admin {
      * to prevent accidental lockout.
      */
     public function ajax_save_role_caps() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        if (empty($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
-        }
+        $this->role_crud_unauthorized_response();
 
         $role_slug = isset($_POST['role']) ? sanitize_key($_POST['role']) : '';
         if (empty($role_slug)) {
@@ -1552,11 +1538,9 @@ class Azure_Admin {
     );
 
     private function role_crud_unauthorized_response() {
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized');
-        }
-        if (empty($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Invalid nonce');
+        Azure_PTA_Roster_Access::check_admin_ajax();
+        if (!current_user_can('promote_users')) {
+            wp_send_json_error('Unauthorized', 403);
         }
     }
 
@@ -2530,18 +2514,36 @@ class Azure_Admin {
         }
     }
     
-    public function ajax_toggle_calendar_embed() {
-        if (!current_user_can('manage_options') || !isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized access');
+    /** Only calendars offered by the Embed screen may be previewed or published. */
+    private function calendar_embed_target() {
+        if ((!current_user_can('manage_options') && !current_user_can('pta_calendar_embed'))
+            || !wp_verify_nonce($_POST['nonce'] ?? '', 'azure_plugin_nonce')) {
+            wp_send_json_error('Unauthorized access', 403);
         }
-        
-            $calendar_id = sanitize_text_field($_POST['calendar_id'] ?? '');
-        $calendar_name = sanitize_text_field($_POST['calendar_name'] ?? '');
-        $mailbox_email = sanitize_email($_POST['mailbox_email'] ?? '');
-        $enabled = filter_var($_POST['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        if (!Azure_Settings::is_module_enabled('calendar') || !class_exists('Azure_Calendar_Connections')
+            || !class_exists('Azure_Calendar_Series_Auth') || !Azure_Calendar_Series_Auth::is_ready()) {
+            wp_send_json_error('Calendar connection unavailable.');
+        }
+        $id = wp_unslash($_POST['calendar_id'] ?? '');
+        $mailbox = wp_unslash($_POST['mailbox_email'] ?? '');
+        if (!is_string($id) || $id === '' || !is_string($mailbox) || !is_email($mailbox)) {
+            wp_send_json_error('Calendar and mailbox are required.', 400);
+        }
+        foreach (Azure_Calendar_Connections::available_calendars() as $calendar) {
+            if (($calendar['id'] ?? '') === $id && strcasecmp($calendar['mailbox_email'] ?? '', $mailbox) === 0) {
+                return $calendar;
+            }
+        }
+        wp_send_json_error('Calendar unavailable for this mailbox.', 403);
+    }
 
-        if (empty($calendar_id)) {
-            wp_send_json_error('Calendar ID is required');
+    public function ajax_toggle_calendar_embed() {
+        $calendar = $this->calendar_embed_target();
+        $calendar_id = $calendar['id'];
+        $mailbox_email = $calendar['mailbox_email'];
+        $enabled = filter_var($_POST['enabled'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if (!isset($_POST['enabled']) || $enabled === null) {
+            wp_send_json_error('Choose whether to enable this calendar.', 400);
         }
 
         try {
@@ -2550,24 +2552,9 @@ class Azure_Admin {
             if (!is_array($enabled_calendars)) {
                 $enabled_calendars = array();
             }
-            if ($mailbox_email === '' && class_exists('Azure_Calendar_Connections')) {
-                $mailbox_email = Azure_Calendar_Connections::primary_mailbox();
-            }
-
-            if (class_exists('Azure_Calendar_Connections')) {
-                $enabled_calendars = Azure_Calendar_Connections::set_embed_enabled(
-                    $enabled_calendars,
-                    $mailbox_email,
-                    $calendar_id,
-                    $enabled
-                );
-            } elseif ($enabled) {
-                if (!in_array($calendar_id, $enabled_calendars, true)) {
-                    $enabled_calendars[] = $calendar_id;
-                }
-            } else {
-                $enabled_calendars = array_values(array_diff($enabled_calendars, array($calendar_id)));
-            }
+            $enabled_calendars = Azure_Calendar_Connections::set_embed_enabled(
+                $enabled_calendars, $mailbox_email, $calendar_id, $enabled
+            );
             
             Azure_Settings::update_settings(array(
                 'calendar_embed_enabled_calendars' => $enabled_calendars
@@ -2575,12 +2562,12 @@ class Azure_Admin {
             
             Azure_Logger::info(
                 'Calendar Embed: Calendar ' . ($enabled ? 'enabled' : 'disabled'), 
-                array('calendar_id' => $calendar_id, 'calendar_name' => $calendar_name)
+                array('calendar_id' => $calendar_id, 'calendar_name' => $calendar['name'] ?? '')
             );
             
             wp_send_json_success('Calendar updated successfully');
         } catch (Exception $e) {
-            wp_send_json_error('Failed to update calendar: ' . $e->getMessage());
+            wp_send_json_error('Failed to update calendar.');
         }
     }
     
@@ -2613,21 +2600,10 @@ class Azure_Admin {
     }
     
     public function ajax_calendar_get_events() {
-        if (!current_user_can('manage_options') || !isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'azure_plugin_nonce')) {
-            wp_send_json_error('Unauthorized access');
-        }
-        
-        $calendar_id = sanitize_text_field($_POST['calendar_id'] ?? '');
-        $user_email = sanitize_email($_POST['user_email'] ?? '');
-        $max_events = intval($_POST['max_events'] ?? 10);
-        
-        if (empty($calendar_id)) {
-            wp_send_json_error('Calendar ID is required');
-        }
-        
-        if (empty($user_email)) {
-            wp_send_json_error('User email is required');
-        }
+        $calendar = $this->calendar_embed_target();
+        $calendar_id = $calendar['id'];
+        $user_email = Azure_Calendar_Connections::user_email();
+        $max_events = max(1, min(10, intval($_POST['max_events'] ?? 10)));
         
         try {
             if (!class_exists('Azure_Calendar_GraphAPI')) {
@@ -2646,10 +2622,11 @@ class Azure_Admin {
                 $end_date, 
                 $max_events,
                 false, // don't force refresh
-                $user_email
+                $user_email,
+                $calendar['mailbox_email']
             );
             
-            if ($events === false) {
+            if ($events === false || $graph_api->get_last_fetch_error()) {
                 wp_send_json_error('Failed to retrieve events from Microsoft Graph API');
             }
             
@@ -2662,7 +2639,6 @@ class Azure_Admin {
                     'start' => $event['start'] ?? '',
                     'end' => $event['end'] ?? '',
                     'location' => $event['location'] ?? '',
-                    'description' => $event['description'] ?? ''
                 );
             }
             
@@ -2679,7 +2655,7 @@ class Azure_Admin {
                 'calendar_id' => $calendar_id,
                 'user_email' => $user_email
             ));
-            wp_send_json_error('Failed to retrieve events: ' . $e->getMessage());
+            wp_send_json_error('Failed to retrieve calendar events.');
         }
     }
     
@@ -3408,6 +3384,9 @@ class Azure_Admin {
      * Render Calendar Sync Widget
      */
     public function render_calendar_sync_widget() {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
         global $wpdb;
         
         $stats = array(

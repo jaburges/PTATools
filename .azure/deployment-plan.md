@@ -40,6 +40,17 @@ reused. Single revision mode, HTTP target 80, one active revision after cutover.
 No additional steady-state quota requested.
 
 ## 7. Validation proof
+Follow-up routing patch 3.148.1, validated 2026-12-15 22:36 UTC:
+
+- Rollback target `wilderptsa-wp:3.148.0`, revision `wilderptsa-wp--0000212`.
+  `az containerapp revision list`: Healthy, 100% traffic. `az acr repository show-tags`:
+  rollback image present, patch tag unused. Same identity, port and image-only recipe.
+- `bash tests/run-all.sh`: 5,890 checks passed, including simulated Graph discovery,
+  mailbox-specific preview and publishing, and role editor restrictions.
+- `bash tests/integration/run-pta-access.sh`: 230 checks passed including the existing
+  policy, original role snapshot, email save and dedicated preview registration.
+- `php -l`, IDE diagnostics and `bash infra/wp-image/test-plugin-staging.sh` passed.
+
 All validation checks passed for 3.148.0 (2026-12-15 UTC):
 
 - 22:17 — `node --test tests/test-newsletter-designer-selection.cjs`: 7 passed.

@@ -2,6 +2,12 @@
 
 Release notes for PTA Tools, newest first. Earlier versions are on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog) and the [GitHub releases](https://github.com/jaburges/PTATools/releases).
 
+## 3.148.1 — Calendar publishing and settings routing
+
+- Calendar publishers can preview and toggle the selected calendar in a configured mailbox. Sync controls and saving poster defaults stay in administrator settings.
+- Email settings save on the combined Emails page, including the ACS mail preference. Existing legacy HVE settings remain intact.
+- The WordPress role editor and its action handlers require an administrator with permission to promote users.
+
 ## 3.148.0 — PTA assignment-based access and wp-admin navigation
 
 - Microsoft sign-in keeps WordPress Editor rights. The Azure AD role no longer adds site-wide settings or unrestricted PTA Tools access. Separate Administrator, Finance, Shop Manager and other WordPress grants are preserved.

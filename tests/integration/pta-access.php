@@ -216,7 +216,16 @@ if ($step === 'install') {
     wp_set_current_user($ids['multi']);
     caps('two WP roles after removal', ['edit_pages', 'manage_pta_finance', 'pta_workspace'], [...$blanket, ...$dispatch, 'pta_newsletter_draft']);
     expect_same(['azuread' => true, 'finance' => true], wp_get_current_user()->caps, 'no assignment grants persisted');
+    // The next request exercises a patch upgrade with an existing customized
+    // policy and the original rollback snapshot, as on an upgraded site.
+    update_option('fixture_access_policy', get_option(Azure_PTA_Access::OPTION));
+    update_option('azure_plugin_db_version', '3.148.0');
 } elseif (str_starts_with($step, 'menu-')) {
+    if ($step === 'menu-editor') {
+        expect_same(AZURE_PLUGIN_VERSION, get_option('azure_plugin_db_version'), 'patch upgrade applied');
+        expect_same(get_option('fixture_access_policy'), get_option(Azure_PTA_Access::OPTION), 'policy preserved on patch upgrade');
+        expect_same(true, get_option('pta_azuread_before_assignment_access')['manage_options'], 'original rollback snapshot preserved');
+    }
     // Load WordPress's own menu construction and pruning in a fresh request per user.
     require_once ABSPATH . 'wp-admin/includes/admin.php';
     $hidden = $step === 'menu-hidden';
@@ -272,10 +281,29 @@ if ($step === 'install') {
             expect_same(true, str_contains($policy_page, 'pta_assignment_policy'), 'render policy form');
         }
     }
-    foreach (['azure-plugin-organization', 'azure-plugin-system-menu', 'azure-plugin-sso'] as $slug) {
+    foreach (['azure-plugin-organization', 'azure-plugin-system-menu', 'azure-plugin-sso','azure-plugin-pta-role-editor'] as $slug) {
         $plugin_page = $_GET['page'] = $slug;
         $parent_file = '';
         expect_same($login === 'admin', user_can_access_admin_page(), "hidden setup route $slug");
+    }
+    if ($login === 'admin') {
+        $admin = Azure_Admin::get_instance();
+        expect_same(10, has_action('wp_ajax_azure_calendar_embed_preview', [$admin,'ajax_calendar_get_events']), 'dedicated preview handler');
+        expect_same(false, has_action('wp_ajax_azure_calendar_get_events', [$admin,'ajax_calendar_get_events']), 'no duplicate Graph action');
+        Azure_Settings::update_settings(['email_hve_username'=>'legacy','use_common_credentials'=>true]);
+        $_GET = ['page'=>'azure-plugin-emails', 'tab'=>'settings'];
+        $_POST = [
+            '_wpnonce'=>wp_create_nonce('azure_plugin_settings'), 'azure_plugin_submit'=>'Save',
+            'email_auth_method'=>'acs', 'email_acs_override_wp_mail'=>'on', 'email_acs_display_name'=>'Fixture',
+        ];
+        $admin->admin_init();
+        expect_same('Fixture', Azure_Settings::get_setting('email_acs_display_name'), 'email settings saved from plural route');
+        expect_same(true, Azure_Settings::get_setting('email_acs_override_wp_mail'), 'ACS mail preference saved');
+        expect_same('legacy', Azure_Settings::get_setting('email_hve_username'), 'untouched legacy mail settings');
+        expect_same(true, Azure_Settings::is_module_enabled('pta'), 'email save preserves unrelated settings');
+        unset($_POST['email_acs_override_wp_mail']);
+        $admin->admin_init();
+        expect_same(false, Azure_Settings::get_setting('email_acs_override_wp_mail'), 'ACS mail preference can be cleared');
     }
 } else {
     throw new InvalidArgumentException("Unknown step: $step");
