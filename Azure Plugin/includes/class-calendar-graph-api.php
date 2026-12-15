@@ -297,7 +297,7 @@ class Azure_Calendar_GraphAPI {
                 'endDateTime'   => $end_date,
                 '$top'          => $max_events,
                 '$orderby'      => 'start/dateTime',
-                '$select'       => 'id,subject,start,end,location,attendees,body,isAllDay,showAs,sensitivity,categories,isCancelled,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,onlineMeetingProvider,webLink,seriesMasterId,type,iCalUId',
+                '$select'       => 'id,subject,start,end,location,attendees,body,isAllDay,showAs,sensitivity,categories,isCancelled,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,onlineMeetingProvider,webLink,seriesMasterId,type,iCalUId,originalStart',
             );
             
             // Use /users/{mailbox}/calendars/ for shared mailbox, otherwise /me/calendars/
@@ -578,7 +578,7 @@ class Azure_Calendar_GraphAPI {
     /**
      * Process events for frontend consumption
      */
-    private function process_events($events) {
+    public function process_events($events) {
         $processed = array();
 
         foreach ($events as $event) {
@@ -614,6 +614,7 @@ class Azure_Calendar_GraphAPI {
                 'seriesMasterId'  => $event['seriesMasterId'] ?? '',
                 'type'            => $event['type'] ?? '',
                 'iCalUId'         => $event['iCalUId'] ?? '',
+                'originalStart'   => $event['originalStart'] ?? '',
             );
         }
 
@@ -735,7 +736,7 @@ class Azure_Calendar_GraphAPI {
      * Convert IANA timezone identifiers to Windows timezone names
      * Used when making requests to Microsoft Graph API with Prefer header
      */
-    private function convert_iana_to_windows_timezone($iana_tz) {
+    public function convert_iana_to_windows_timezone($iana_tz) {
         // IANA to Windows timezone mappings (reverse of the above)
         $timezone_map = array(
             // US Timezones

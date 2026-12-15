@@ -24,9 +24,27 @@ class Azure_Calendar_Sync_Engine {
     /** @var Azure_Calendar_GraphAPI|null */
     private $graph_api;
 
-    public function __construct() {
+    /**
+     * Event IDs Graph returned in the batch being written. A post still
+     * holding one of these IDs belongs to that event and must not be
+     * claimed by another occurrence's fallback match.
+     *
+     * @var array<string,bool>
+     */
+    private $batch_event_ids = array();
+
+    /**
+     * @param bool $register_hooks False for callers that only need the
+     *                             upsert helpers (the cron handlers are
+     *                             registered once, by the plugin bootstrap).
+     */
+    public function __construct($register_hooks = true) {
         if (class_exists('Azure_Calendar_GraphAPI')) {
             $this->graph_api = new Azure_Calendar_GraphAPI();
+        }
+
+        if (!$register_hooks) {
+            return;
         }
 
         // Cron entry point. The schedule itself is owned by
@@ -330,11 +348,19 @@ class Azure_Calendar_Sync_Engine {
             ? Azure_Event_CPT::write_post_types()
             : array('pta_event');
 
+        $this->set_batch_event_ids($events);
+
         foreach ($events as $event) {
             try {
                 $categories = class_exists('Azure_Calendar_Mapping_Manager')
                     ? Azure_Calendar_Mapping_Manager::categories_for_event($event, $category_or_mapping)
                     : (is_string($category_or_mapping) ? array($category_or_mapping) : array());
+                if (class_exists('Azure_Calendar_Series_Manager')) {
+                    $series_category = Azure_Calendar_Series_Manager::category_for_event($event);
+                    if ($series_category !== '') {
+                        $categories = array($series_category);
+                    }
+                }
                 $wrote = false;
                 foreach ($write_types as $post_type) {
                     if ($this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email)) {
@@ -353,6 +379,16 @@ class Azure_Calendar_Sync_Engine {
                 $event_id = isset($event['id']) ? $event['id'] : '(no id)';
                 Azure_Logger::error("Calendar Sync Engine: exception syncing event {$event_id} - " . $e->getMessage(), 'Calendar');
                 $errors++;
+            }
+        }
+
+        // Series the plugin wrote: record Outlook-side changes (drift, single
+        // date exceptions, deleted dates) for the Series admin tab. Read-only.
+        if (class_exists('Azure_Calendar_Series_Manager')) {
+            try {
+                Azure_Calendar_Series_Manager::reconcile_from_sync($calendar_id, (string) $mailbox_email, $events, $start_date, $end_date);
+            } catch (\Throwable $e) {
+                Azure_Logger::warning('Calendar Sync Engine: series reconcile failed - ' . $e->getMessage(), 'Calendar');
             }
         }
 
@@ -524,6 +560,15 @@ class Azure_Calendar_Sync_Engine {
 
         $outlook_event_id = (string) $event['id'];
         $existing_id      = $this->find_event_by_outlook_id($outlook_event_id, $post_type);
+        if (!$existing_id) {
+            $existing_id = $this->find_regenerated_occurrence($event, $calendar_id, $post_type);
+            if ($existing_id) {
+                Azure_Logger::info(
+                    "Calendar Sync Engine: occurrence of series {$event['seriesMasterId']} got a new Outlook ID; keeping {$post_type} #{$existing_id}",
+                    'Calendar'
+                );
+            }
+        }
 
         // Resolve TZ + dates in WP-local form
         $wp_timezone = azure_wp_timezone_string();
@@ -605,6 +650,24 @@ class Azure_Calendar_Sync_Engine {
         }
         if ($event_type !== '') {
             update_post_meta($post_id, '_outlook_event_type', $event_type);
+        }
+        $ical_uid = (string) ($event['iCalUId'] ?? '');
+        if ($ical_uid !== '') {
+            update_post_meta($post_id, '_outlook_ical_uid', $ical_uid);
+        }
+        $original_start = (string) ($event['originalStart'] ?? '');
+        if ($original_start !== '') {
+            update_post_meta($post_id, '_outlook_original_start', $original_start);
+        }
+        $occurrence_key = self::occurrence_key($event);
+        if ($occurrence_key !== '') {
+            update_post_meta($post_id, '_pta_occurrence_key', $occurrence_key);
+        }
+        if ($series_master !== '' && class_exists('Azure_Calendar_Series_Manager')) {
+            $series_id = Azure_Calendar_Series_Manager::series_id_for_master($series_master);
+            if ($series_id) {
+                update_post_meta($post_id, '_pta_series_id', (int) $series_id);
+            }
         }
         update_post_meta($post_id, '_outlook_last_sync',   current_time('mysql'));
         update_post_meta($post_id, '_outlook_sync_status', 'synced');
@@ -688,6 +751,137 @@ class Azure_Calendar_Sync_Engine {
      */
     public static function may_update_existing_outlook_event($post_status) {
         return $post_status !== 'trash';
+    }
+
+    /**
+     * Write one processed Graph event to every event-store post type.
+     * Used by the series manager so its posts get exactly the same meta as
+     * a pull sync, and the next pull sync matches them instead of
+     * creating duplicates.
+     *
+     * @param array           $event         Processed Graph event.
+     * @param string          $calendar_id
+     * @param string|string[] $categories
+     * @param string          $mailbox_email
+     * @param array           $batch         Every processed event in this write, for the fallback-match guard.
+     * @return int|false The pta_event post ID (or the first post type written).
+     */
+    public function upsert_occurrence(array $event, $calendar_id, $categories, $mailbox_email = '', array $batch = array()) {
+        $this->set_batch_event_ids($batch ?: array($event));
+        $write_types = class_exists('Azure_Event_CPT')
+            ? Azure_Event_CPT::write_post_types()
+            : array('pta_event');
+        $result = false;
+        foreach ($write_types as $post_type) {
+            $post_id = $this->upsert_event($event, $calendar_id, $categories, $post_type, $mailbox_email);
+            if ($post_id && ($result === false || $post_type === 'pta_event')) {
+                $result = (int) $post_id;
+            }
+        }
+        return $result;
+    }
+
+    /**
+     * Stable identity for one date of a recurring series:
+     * seriesMasterId + the local date it was originally scheduled on.
+     *
+     * Outlook can hand an occurrence a new ID (for example after the series
+     * time changes), but its master and original date stay the same, so
+     * this keeps the same pta_event post — and its sign-up sheets —
+     * attached across regenerations.
+     *
+     * @param array $event Processed Graph event.
+     * @return string Empty when the event is not part of a series.
+     */
+    public static function occurrence_key(array $event) {
+        $master = (string) ($event['seriesMasterId'] ?? '');
+        if ($master === '' || ($event['type'] ?? '') === 'seriesMaster') {
+            return '';
+        }
+        $when = (string) ($event['originalStart'] ?? '');
+        if ($when === '') {
+            $when = (string) ($event['start'] ?? '');
+        }
+        if ($when === '') {
+            return '';
+        }
+        try {
+            $dt = new DateTime(preg_replace('/\.\d+/', '', $when));
+            $dt->setTimezone(new DateTimeZone(azure_wp_timezone_string() ?: 'UTC'));
+            return $master . '|' . $dt->format('Y-m-d');
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    /**
+     * @param array $events Processed Graph events.
+     */
+    private function set_batch_event_ids(array $events) {
+        $this->batch_event_ids = array();
+        foreach ($events as $event) {
+            if (is_array($event) && !empty($event['id'])) {
+                $this->batch_event_ids[(string) $event['id']] = true;
+            }
+        }
+    }
+
+    /**
+     * Find the post for a series occurrence whose Outlook ID changed: same
+     * calendar, then the same iCalUId or the same master + original date.
+     * Trashed posts and posts still owned by another event in this batch
+     * are skipped.
+     *
+     * @param array  $event
+     * @param string $calendar_id
+     * @param string $post_type
+     * @return int|false
+     */
+    private function find_regenerated_occurrence(array $event, $calendar_id, $post_type) {
+        if ((string) ($event['seriesMasterId'] ?? '') === '') {
+            return false;
+        }
+        $lookups = array(
+            '_outlook_ical_uid'  => (string) ($event['iCalUId'] ?? ''),
+            '_pta_occurrence_key' => self::occurrence_key($event),
+        );
+        foreach ($lookups as $meta_key => $value) {
+            if ($value === '') {
+                continue;
+            }
+            foreach ($this->find_live_events_by_meta($meta_key, $value, (string) $calendar_id, $post_type) as $candidate) {
+                $owner = (string) get_post_meta($candidate, '_outlook_event_id', true);
+                if ($owner !== '' && $owner !== (string) $event['id'] && isset($this->batch_event_ids[$owner])) {
+                    continue;
+                }
+                return (int) $candidate;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return int[]
+     */
+    private function find_live_events_by_meta($meta_key, $meta_value, $calendar_id, $post_type) {
+        global $wpdb;
+        $ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p
+             INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+             INNER JOIN {$wpdb->postmeta} cal ON p.ID = cal.post_id AND cal.meta_key = '_outlook_calendar_id'
+             WHERE pm.meta_key = %s
+               AND pm.meta_value = %s
+               AND cal.meta_value = %s
+               AND p.post_type = %s
+               AND p.post_status <> 'trash'
+             ORDER BY p.ID ASC
+             LIMIT 10",
+            $meta_key,
+            $meta_value,
+            $calendar_id,
+            $post_type
+        ));
+        return array_map('intval', (array) $ids);
     }
 
     /**
