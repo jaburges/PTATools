@@ -130,7 +130,7 @@ class Series_Test_WPDB extends Fake_WPDB {
             list($key, $value, $cal, $type) = $args;
             $out = array();
             foreach ($GLOBALS['sp_posts'] as $id => $p) {
-                if ($p['post_type'] === $type && $p['post_status'] !== 'trash'
+                if ($p['post_type'] === $type && ($p['post_status'] !== 'trash' || strpos($sql, "p.post_status <> 'trash'") === false)
                     && (string) get_post_meta($id, $key, true) === (string) $value
                     && (string) get_post_meta($id, '_outlook_calendar_id', true) === (string) $cal) {
                     $out[] = $id;

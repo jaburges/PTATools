@@ -1,6 +1,6 @@
 # Calendar: WordPress-first recurring series
 
-Added in 3.147.218. Admins create weekly or monthly series under **PTA Tools → Calendar → Series**. The plugin writes each series straight into a mapped mailbox calendar with Microsoft Graph, and each date becomes a `pta_event` post that volunteer sign-up sheets can attach to.
+Added in 3.147.220. Admins create weekly or monthly series under **PTA Tools → Calendar → Series**. The plugin writes each series straight into a mapped mailbox calendar with Microsoft Graph, and each date becomes a `pta_event` post that volunteer sign-up sheets can attach to.
 
 ## Why
 

@@ -348,6 +348,7 @@ class Azure_Calendar_GraphAPI {
             // whole fetch: a partial list would look like deletions to the
             // sync engine's prune step.
             $events    = array();
+            $expected_count = null;
             $page_url  = $api_url;
             $page      = 0;
             $max_pages = max(1, (int) self::filter('azure_calendar_graph_max_pages', 20));
@@ -357,8 +358,20 @@ class Azure_Calendar_GraphAPI {
                 if ($data === null) {
                     return array();
                 }
+                if (array_key_exists('@odata.count', $data)) {
+                    $count = $data['@odata.count'];
+                    if (!is_int($count) || $count < 0 || ($expected_count !== null && $expected_count !== $count)) {
+                        $this->last_fetch_error = 'Graph returned an inconsistent calendar count';
+                        return array();
+                    }
+                    $expected_count = $count;
+                }
                 foreach ($data['value'] as $raw_event) {
-                    $events[] = $raw_event;
+                    if (isset($events[$raw_event['id']])) {
+                        $this->last_fetch_error = 'Graph returned a duplicate calendar event; snapshot incomplete';
+                        return array();
+                    }
+                    $events[$raw_event['id']] = $raw_event;
                 }
                 $next = (isset($data['@odata.nextLink']) && is_string($data['@odata.nextLink'])) ? $data['@odata.nextLink'] : '';
                 if ($next === '') {
@@ -370,6 +383,10 @@ class Azure_Calendar_GraphAPI {
                     break;
                 }
                 $page_url = $next;
+            }
+            if (!$this->last_fetch_truncated && $expected_count !== null && count($events) !== $expected_count) {
+                $this->last_fetch_error = 'Graph returned an incomplete calendar';
+                return array();
             }
             if (count($events) > $max_events) {
                 $events = array_slice($events, 0, $max_events);
@@ -505,7 +522,7 @@ class Azure_Calendar_GraphAPI {
             }
         }
         foreach ($page->value as $row) {
-            if (!is_object($row) || !is_string($row->id ?? null) || trim($row->id) === '') {
+            if (!is_object($row) || !is_string($row->id ?? null) || empty($row->id) || preg_match('/\s/', $row->id)) {
                 return false;
             }
             if (isset($row->isCancelled) && !is_bool($row->isCancelled)) {

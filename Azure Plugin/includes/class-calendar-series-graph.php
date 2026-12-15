@@ -16,7 +16,7 @@
  * grant for the mode in use; see docs/calendar-recurring-series.md.
  *
  * @package AzurePlugin
- * @since   3.147.218
+ * @since   3.147.220
  */
 
 if (!defined('ABSPATH')) {

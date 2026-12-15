@@ -141,5 +141,26 @@ $t->equals('trash', get_post_status($manual), 're-including a date does not untr
 $t->equals('publish', get_post_status($excluded), 're-including restores the post the manager actually excluded');
 $manager->update($id, array_merge($input, array('start_time' => '07:30')));
 $t->equals(0, sp_post_on('2027-01-15'), 'regenerated IDs do not publish a replacement for a manual trash');
+sp_pull_sync($w['exchange']);
+$t->equals(0, sp_post_on('2027-01-15'), 'the hourly pull also respects manual trash under a new ID');
+
+// Outlook can restore a removed occurrence with both a different ID and UID.
+$w = series_world();
+$ex = $w['exchange'];
+sp_add_volunteer_template('CAL-W', 'M1');
+$w['manager']->create($input);
+$original = sp_post_on('2027-01-15');
+$activity = sp_sign_up_on_event($original, 42);
+$t->check($original && $activity, 'the original date has a signup');
+$ex->delete_in_outlook('M1', '2027-01-15');
+sp_pull_sync($ex);
+$t->equals('trash', get_post_status($original), 'a genuinely absent date is hidden');
+unset($ex->masters['M1']['deleted']['2027-01-15']);
+$ex->masters['M1']['rev']++;
+$ex->masters['M1']['event']['start']['dateTime'] = '2027-01-08T07:30:00';
+sp_pull_sync($ex);
+$t->equals($original, sp_post_on('2027-01-15'), 'the returning date reuses the original post despite new Outlook IDs');
+$t->check(isset(sp_sheets_by_event()[$original]), 'the restored date has its sheet');
+$t->equals($activity, $w['wpdb']->tables['wp_azure_volunteer_signups'][0]['activity_id'] ?? null, 'the same signup is still attached');
 
 exit($t->finish() === 0 ? 0 : 1);

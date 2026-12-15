@@ -1042,8 +1042,8 @@ class Azure_Calendar_Sync_Engine {
     /**
      * Find the post for a series occurrence whose Outlook ID changed: same
      * calendar, then the same iCalUId or the same master + original date.
-     * Trashed posts and posts still owned by another event in this batch
-     * are skipped.
+     * Include trash so the caller can distinguish a manual deletion from
+     * an automatic one. Never take a post owned by another current event.
      *
      * @param array  $event
      * @param string $calendar_id
@@ -1070,7 +1070,29 @@ class Azure_Calendar_Sync_Engine {
                 return (int) $candidate;
             }
         }
-        return false;
+        // Before 3.147.220, posts had the master and local start but no
+        // occurrence key. Exchange may re-ID them before the first new sync.
+        // Only reuse an unambiguous, previously unkeyed match.
+        $key = $lookups['_pta_occurrence_key'];
+        if ($key === '') {
+            return false;
+        }
+        global $wpdb;
+        $ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT p.ID FROM {$wpdb->posts} p
+             JOIN {$wpdb->postmeta} m ON m.post_id=p.ID AND m.meta_key='_outlook_series_master_id'
+             JOIN {$wpdb->postmeta} c ON c.post_id=p.ID AND c.meta_key='_outlook_calendar_id'
+             JOIN {$wpdb->postmeta} d ON d.post_id=p.ID AND d.meta_key='_EventStartDate'
+             LEFT JOIN {$wpdb->postmeta} k ON k.post_id=p.ID AND k.meta_key='_pta_occurrence_key'
+             WHERE p.post_type=%s AND m.meta_value=%s AND c.meta_value=%s
+               AND LEFT(d.meta_value,10)=%s AND k.post_id IS NULL LIMIT 2",
+            $post_type, $event['seriesMasterId'], $calendar_id, substr($key, -10)
+        ));
+        if (count((array) $ids) !== 1) {
+            return false;
+        }
+        $owner = (string) get_post_meta($ids[0], '_outlook_event_id', true);
+        return $owner !== '' && !isset($this->batch_event_ids[$owner]) ? (int) $ids[0] : false;
     }
 
     /**
