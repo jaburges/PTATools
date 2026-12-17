@@ -1,6 +1,6 @@
 # PTA Tools: calendar series over MCP
 
-AI assistants connected through **PTA Tools MCP** can list, preview, create, change and delete the recurring series managed on **Calendar → Series**. Series are written into a mapped calendar's mailbox (see [calendar-recurring-series.md](../calendar-recurring-series.md)) through the one Microsoft sign-in an administrator connected on Calendar → Series. Calendar sync and embeds use the same sign-in. Callers never need their own Microsoft or Exchange access, and no tool returns token material.
+AI assistants connected through **PTA Tools MCP** can list, preview, create, change and delete the recurring series managed on **Calendar → Series**. Series are written into a mapped calendar's mailbox (see [calendar-recurring-series.md](../calendar-recurring-series.md)) through the Microsoft connection an administrator sets up under **PTA Tools → Settings → Calendar → Connection & defaults**. Calendar sync and embeds use the same connection. Callers never need their own Microsoft or Exchange access, and no tool returns token material.
 
 ## Handoff for the assistant
 
@@ -17,14 +17,14 @@ AI assistants connected through **PTA Tools MCP** can list, preview, create, cha
 
 ## Who can use what
 
-Three things must all allow a call:
+With Calendar and AI Connectors enabled, use a write-enabled connection for changes. Three more checks apply:
 
 1. **Capability:** `pta_manage_calendar_series` (the **Event Manager** role) or `manage_options`.
-2. **Role grid:** PTA Tools → System → AI Connectors → Settings → *What each role can do*.
+2. **Role grid:** PTA Tools → Access & AI → AI Connectors → Settings → *What each role can do*.
    - **Calendar series: list, read and preview** (`calendar_series`) for the read tools.
    - **Calendar series: create, change and delete** (`calendar_series_edit`) for the write tools.
    - Both are **unticked for every role by default**. Administrators always have them.
-3. **Per-calendar switch:** **Allow MCP control** on Calendar → Sync, one per mapped calendar. It's **off by default** and only an administrator can change it.
+3. **Per-calendar switch:** **Allow MCP control** under **PTA Tools → Settings → Calendar → Sync & mappings**, one per mapped calendar. It's **off by default** and only an administrator can change it.
    - Off means **read-only**, deliberately: list, get and preview work on every calendar and report `mcp_control`.
    - Create, update and delete check the switch server-side in the tool handlers (`guard_calendar`) and are refused when it's off.
    - The Series tab ignores this switch.
@@ -39,7 +39,7 @@ Three things must all allow a call:
 | `cal_update_series` | update; `confirm=true` when sign-ups or Outlook changes would be lost | `calendar_series_edit` + MCP control |
 | `cal_delete_series` | destructive, `confirm=true` | `calendar_series_edit` + MCP control |
 
-- Event Managers can connect an assistant even without `edit_posts`, but they get no tools until their row is ticked.
+- Event Managers can connect an assistant even without `edit_posts`, but need the relevant groups for series tools.
 - With `calendar_series_edit` ticked, Event Managers (not only administrators) can delete a whole series. `confirm=true` is still required, and without it the call returns a preview of what would be lost.
 
 Connect/Disconnect, the sign-in mode and the MCP control switches stay with administrators (`manage_options`).
@@ -64,7 +64,7 @@ The result includes:
   |---|---|---|
   | `calendar` | `Calendar: <calendar name>` | Events already synced into WordPress from **any** mapped calendar that clash with the series time, or are all-day or multi-day on that date. Plugin data only, with no extra Microsoft calls. The series' own dates are ignored when previewing an edit. |
   | `federal_holidays` | `US federal holiday` | Computed. |
-  | `district` | `District calendar` | All-day and multi-day events from the school district ICS feed an administrator set on Calendar → Sync (blank by default). Timed, cancelled and repeating events are ignored. |
+  | `district` | `District calendar` | All-day and multi-day events from the school district ICS feed in **Sync & mappings** (blank by default). Timed, cancelled and repeating events are ignored. |
 
 - `exclusion_sources`: the status of each source (`ok`, `not_configured`, `error` or `skipped`), with a count and any message.
 - `warnings`: for example, the district feed couldn't be read. The preview still works with the other sources.
@@ -74,7 +74,7 @@ The result includes:
 Pass `"exclusion_sources": ["district", "federal_holidays"]` to use only some sources. The default is all of them.
 
 **District calendar feed.**
-- An administrator sets the URL on Calendar → Sync → *School district calendar*. http(s) and webcal links are accepted; webcal becomes https.
+- An administrator sets the URL under **PTA Tools → Settings → Calendar → Sync & mappings → School district calendar**. http(s) and webcal links are accepted; webcal becomes https.
 - It's fetched on the server with `wp_safe_remote_get`, which refuses private and loopback hosts, with a 10-second timeout and a 2 MB cap.
 - The parsed feed is cached for 6 hours. A failure is cached for 15 minutes, so a dead feed isn't hammered.
 - Nothing is district-specific: every site points at its own district.

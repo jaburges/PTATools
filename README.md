@@ -4,6 +4,8 @@ A comprehensive WordPress plugin that integrates Microsoft Azure/Microsoft 365 w
 
 **Download the latest release: [pta-tools.zip](https://github.com/jaburges/PTATools/releases/latest/download/pta-tools.zip)** ([release notes](https://github.com/jaburges/PTATools/releases/latest)). Every version's notes are in [CHANGELOG.md](CHANGELOG.md) and on the [wiki changelog](https://github.com/jaburges/PTATools/wiki/Changelog).
 
+**Connecting an AI assistant?** [Set up MCP](#ai-connectors-and-mcp) · [All 70 tools and arguments](https://github.com/jaburges/PTATools/wiki/MCP-Tool-Reference) · [Permissions and troubleshooting](https://github.com/jaburges/PTATools/wiki/AI-Connectors-Module)
+
 ---
 
 ## 📋 **Table of Contents**
@@ -15,6 +17,7 @@ A comprehensive WordPress plugin that integrates Microsoft Azure/Microsoft 365 w
 5. [Initial Setup & Basic Configuration](#initial-setup--basic-configuration)
 6. [Common Configuration](#common-configuration)
 7. [Module Configurations](#module-configurations)
+   - [AI Connectors and MCP](#ai-connectors-and-mcp)
    - [SSO (Single Sign-On)](#sso-single-sign-on)
    - [Backup](#backup)
    - [Calendar Embed](#calendar-embed)
@@ -376,6 +379,51 @@ Enable or disable modules based on your needs:
 ---
 
 ## 📦 **Module Configurations**
+
+## AI Connectors and MCP
+
+PTA Tools includes a remote [Model Context Protocol](https://modelcontextprotocol.io/) server. An assistant can work on the site as the person who connects it. No separate MCP server or Microsoft account for the bot is required. The module is off by default.
+
+### Connect an assistant
+
+1. **Administrator:** In WordPress, open **PTA Tools → Access & AI → AI Connectors** and switch it on. Under **Settings**, review **Who can connect** and **What each role can do**. Enable only the modules and tool groups that person needs.
+2. **Staff member:** Open **Users → AI Connectors** (or **Profile → AI Connectors**) and copy **MCP server URL**. For example, `https://your-site.org/wp-json/pta-tools/v1/mcp`. Use your own account for each connection.
+3. **In Grok Bot, Claude, ChatGPT, Copilot Studio, Gemini CLI or another compatible client**, add a remote **Streamable HTTP** server. Choose OAuth, sign in to the site and review consent. Uncheck **Allow changes** to start read-only. If the assistant's domain needs approval, an administrator reviews it under **Apps**. For clients without OAuth, create a named, expiring personal access token and configure `Authorization: Bearer <token>` in the client's secret settings, never in a prompt.
+4. **Verify:** Ask “Call `pta_whoami` and tell me which site, roles and tools this connection can use. Don't make changes.” The client can use `tools/list` for the current schemas. **Download skill file** provides a site-specific `SKILL.md` for project instructions; it does not authorize the client. Revoke unused connections on the same screen.
+
+See the [client setup guide](https://github.com/jaburges/PTATools/wiki/Guide-Connect-An-AI-Assistant) for individual clients and sample requests.
+
+### Complete MCP tool index
+
+These are the **70 built-in tools in 3.148.1** across all optional modules. A connection normally sees a subset. The [MCP tool reference](https://github.com/jaburges/PTATools/wiki/MCP-Tool-Reference) lists every argument, type, access group, WordPress capability and confirmation requirement.
+
+**Site, content and media**
+
+- Identify the connection and inspect enabled modules (module list is admin-only): `pta_whoami`, `pta_list_modules`.
+- Read the configured brand guide and work with posts or pages: `pta_get_brand_guide`, `pta_list_content`, `pta_get_content`, `pta_create_content`, `pta_update_content`, `pta_trash_content`. Create a draft or pending item first; publishing is a separate update.
+- Find or upload attachments: `pta_list_media`, `pta_upload_media`. Use `file` (base64) or a public HTTPS `url`, not both.
+
+**Newsletters, calendar and volunteers**
+
+- [Newsletter drafts](docs/runbooks/newsletter-mcp.md): `nl_list_newsletters`, `nl_get_newsletter`, `nl_list_block_types`, `nl_preview`, `nl_update_block`, `nl_add_block`, `nl_remove_block`, `nl_reorder_blocks`, `nl_update_meta`, `nl_upload_image`. Start with a saved draft, use the latest `revision` for each edit, and finish with a preview. **No sending, test sends, scheduling, sent or queue data, delivery statistics, recipient list changes or template editing.**
+- Calendar events: `pta_list_events`, `pta_calendar_sync`. Sync pulls Outlook changes into WordPress and can remove site events.
+- [Recurring series](docs/runbooks/calendar-series-mcp.md): `cal_list_calendars`, `cal_list_series`, `cal_get_series`, `cal_preview_series`, `cal_create_series`, `cal_update_series`, `cal_delete_series`. Preview dates and exclusions first. Writes require **Allow MCP control** on the target mapping in **PTA Tools → Settings → Calendar → Sync & mappings**.
+- [Volunteer sign-ups](docs/runbooks/volunteer-mcp.md): `vol_list_sheets`, `vol_get_sheet`, `vol_export_signups`, `vol_create_sheet`, `vol_update_sheet`, `vol_link_sheet`, `vol_unlink_sheet`, `vol_remove_slot`. Seeing counts does not grant access to names, emails or exports.
+
+**WooCommerce, reports and Stripe**
+
+- Products: `pta_list_products`, `pta_get_product`, `pta_store_options`, `pta_create_product`, `pta_update_product`, `pta_set_product_attributes`, `pta_list_variations`, `pta_create_variation`, `pta_update_variation`. Setting attributes replaces the full set.
+- Store categories and attributes: `pta_list_categories`, `pta_create_category`, `pta_update_category`, `pta_list_attributes`, `pta_create_attribute`, `pta_update_attribute`.
+- Checkout questions: `pta_list_product_fields`, `pta_save_product_field_group`, `pta_save_product_field`.
+- Orders and coupons: `pta_list_orders`, `pta_get_order`, `pta_list_coupons`, `pta_create_coupon`. Orders are read-only. **Coupons go live immediately** unless `status` is `draft`.
+- Saved order reports: `pta_list_reports`, `pta_get_report`, `pta_list_report_columns`, `pta_create_report`, `pta_update_report`, `pta_export_report`. CSV download links work once within 15 minutes.
+- Stripe reconciliation, read-only: `pta_stripe_balance`, `pta_stripe_list_payouts`, `pta_stripe_get_payout`, `pta_stripe_fees`, `pta_stripe_list_disputes`. No refunds, transfers or payout initiation.
+
+### How access works
+
+The connection needs the right scope (`pta:read` or `pta:write`), the relevant AI Connectors group and the WordPress capability. A saved role row overrides its defaults; multiple roles combine. [PTA positions and departments](docs/runbooks/pta-assignment-access.md) control wp-admin tasks, **not** membership in the AI role grid. For example, newsletter MCP access requires `newsletter` and `pta_newsletter_edit` even if the person can draft in wp-admin. Hiding a menu link isn't a permission change.
+
+Show the exact impact and wait for explicit approval before passing `confirm: true`. Trashing a page is reversible, but removing a volunteer slot deletes its sign-ups, and deleting a series can remove dated sheets and registrations. Keep exports and private records out of shared chats. Administrators can review the **Audit log** and revoke connections under **Access & AI → AI Connectors**.
 
 ## 🔐 **SSO (Single Sign-On)**
 

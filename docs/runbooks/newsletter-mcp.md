@@ -31,10 +31,12 @@ All ten calls require `pta_newsletter_edit`, including reads and previews.
 The plugin grants it once to `administrator` and `communications` when those
 role slugs exist. It does not create roles or reinstate removed grants. If the
 site uses a different role slug, an administrator must explicitly grant that
-capability and allow **Newsletters** in **PTA Tools → System → AI Connectors →
+capability and allow **Newsletters** in **PTA Tools → Access & AI → AI Connectors →
 Settings**. A previously saved grid takes precedence over defaults. Use a
 write-enabled connection for edits. Media imports also require `upload_files`.
-The designer edit URL still requires the user's ordinary WP admin access.
+The designer edit URL still requires the user's ordinary wp-admin access.
+An [assigned drafting duty](pta-assignment-access.md) (`pta_newsletter_draft`)
+is separate from the MCP capability and group.
 
 ### Calls
 
@@ -90,7 +92,7 @@ designer. `template_id` is normally null: templates are copied, not linked.
 The preheader is a hidden `nl-preheader` element. `last_test_at` is null until
 a successful designer test of a saved issue is recorded; it isn't a status.
 
-The builder keeps its `azure_newsletter_nonce` and `manage_options` checks.
+The builder checks `azure_newsletter_nonce` and wp-admin permissions for the action.
 The MCP bearer request uses connector policy instead of simulating admin AJAX.
 Both use the same final HTML cleanup and campaign persistence. The send path
 reads `content_html`, subject, sender, schedule and recipients. MCP only accepts

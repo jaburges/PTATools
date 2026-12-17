@@ -20,7 +20,7 @@ instead of reading wp-admin pages.
 Enable **Volunteer** and **AI Connectors**. The connector's usual rules still
 apply: the person must be allowed to connect (by default `edit_posts`), the
 connection's scope must allow writes for write tools, and a role must have the
-tool's group ticked in **PTA Tools → System → AI Connectors → Settings → What
+tool's group ticked in **PTA Tools → Access & AI → AI Connectors → Settings → What
 each role can do**. Administrators always get every group.
 
 | Tool | Kind | Group | WordPress capability |
@@ -34,7 +34,8 @@ each role can do**. Administrators always get every group.
 | `vol_unlink_sheet` | destructive, `confirm: true` | Site admin (administrators only) | `access_pta_tools` |
 | `vol_remove_slot` | destructive, `confirm: true` | Site admin (administrators only) | `access_pta_tools` |
 
-`access_pta_tools` is the capability the Volunteer Sign up admin page needs.
+`access_pta_tools` is a connector requirement for personal data and writes.
+An [assigned volunteer duty](pta-assignment-access.md) in wp-admin is not a substitute.
 `vol_get_sheet` returns volunteers' names, emails, user ids and party sizes only
 when the account has `access_pta_tools` **and** the "names and emails" group.
 Everyone else who can call it gets the same sheet with `"personal_details":
@@ -118,7 +119,7 @@ read the sheet again before retrying.
 
 ## Privacy
 
-- The audit log (**AI Connectors → Audit**) records the actor, time, tool,
+- The audit log (**AI Connectors → Audit log**) records the actor, time, tool,
   sheet, event and slot ids, filter values and the names of fields that
   changed. It never stores titles, descriptions, search text, names or
   emails, and validation messages for volunteer tools are dropped.
